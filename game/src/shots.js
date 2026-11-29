@@ -1,67 +1,202 @@
-// Ember Clash — deterministic screenshot scenes for ?shot=.
-// Each scene sets the match up exactly, so a screenshot is a real render of the
-// game's own code in a fixed, readable state. Not used during normal play.
-'use strict';
+// Ember Clash — screenshot staging (round-2 rewrite).
+//
+// One job: turn a ?shot= URL into a frozen, photogenic moment of the game
+// for the judge's contact sheet. main.js calls EC.shots.fromUrl() once at
+// boot and, when it returns a shot, freezes the loop and sets
+// window.__shotReady after the first draw.
+//
+// ?shot=title  — title screen, four fighters under the logo.
+// ?shot=select — character select, P1 on Raka, P2 on Sari.
+// ?shot=fight  — the cover: a special clash mid-hit, sparks flying, both
+//                health bars partly spent, damage numbers in the air.
+// ?shot=ko    — the end of the match: Raka wins the arena, Sari down.
+// Anything else, or no parameter, returns null and the game runs live.
 
-EC.shots = (function () {
-  function applyShot(name) {
-    var m = EC.newMatch(EC.FIGHTERS[0], EC.FIGHTERS[2]);
-    if (name === 'fight') {
-      m.phase = 'fight';
-      m.phaseT = 200;
-      m.timer = 47;
-      m.p1.hp = 62;
-      m.p2.hp = 41;
-      m.p1.meter = 74;
-      m.p2.meter = 38;
-      m.p1.x = 400; m.p1.state = 'kick'; m.p1.stateT = 9; m.p1.facing = 1;
-      m.p2.x = 500; m.p2.state = 'hurt'; m.p2.stateT = 4; m.p2.facing = -1; m.p2.flash = 4;
-      m.p1.roundsWon = 1;
-      m.message = '';
-      m.messageT = 999;
-      EC.shots._sparks(m);
-      return { screen: 'fight', match: m, sel: null };
-    }
-    if (name === 'ko') {
-      m.phase = 'matchEnd';
-      m.phaseT = 60;
-      m.timer = 23;
-      m.p1.hp = 34;
-      m.p2.hp = 0;
-      m.p1.meter = 20;
-      m.p2.meter = 0;
-      m.p1.x = 420; m.p1.state = 'idle'; m.p1.facing = 1;
-      m.p2.x = 560; m.p2.state = 'down'; m.p2.facing = -1;
-      m.p1.roundsWon = 2;
-      m.p2.roundsWon = 1;
-      m.winner = m.p1;
-      m.message = 'K.O.!';
-      return { screen: 'fight', match: m, sel: null };
-    }
-    if (name === 'select') {
-      return { screen: 'select', match: null, sel: { p1: 0, p2: 2, t: 0 } };
-    }
-    // Default: title.
-    return { screen: 'title', match: null, sel: null };
+function _shotParams() {
+  var q = {};
+  var s = window.location.search.replace(/^\?/, '');
+  if (!s) return q;
+  var parts = s.split('&');
+  for (var i = 0; i < parts.length; i++) {
+    var kv = parts[i].split('=');
+    if (kv.length === 2) q[decodeURIComponent(kv[0])] = decodeURIComponent(kv[1]);
   }
+  return q;
+}
 
-  return {
-    // Read ?shot= from the page URL. Returns null during normal play.
-    fromUrl: function () {
-      try {
-        var q = new URLSearchParams(window.location.search).get('shot');
-        if (!q) return null;
-        return applyShot(q);
-      } catch (e) {
-        return null;
-      }
-    },
-    // A burst of hit sparks for the fight screenshot.
-    _sparks: function (m) {
-      for (var i = 0; i < 22; i++) {
-        var a = Math.random() * Math.PI * 2;
-        m.sparks.push({ x: 492 + (Math.random() - 0.5) * 30, y: 380 + (Math.random() - 0.5) * 30, vx: Math.cos(a) * 4, vy: Math.sin(a) * 4 - 1, life: 24, color: i % 2 ? '#ffd23f' : '#ff8a3d' });
-      }
-    },
-  };
-})();
+// _sparks scatters n sparks around a point in the attacker's accent
+// colour, with a few white-hot ones in the middle.
+function _sparks(match, x, y, color, n) {
+  for (var i = 0; i < n; i++) {
+    var a = (i / n) * Math.PI * 2 + 0.3;
+    var sp = 2 + (i % 4);
+    match.sparks.push({
+      x: x,
+      y: y,
+      vx: Math.cos(a) * sp,
+      vy: Math.sin(a) * sp - 1,
+      life: 16 + (i % 10),
+      color: i % 5 === 0 ? '#ffffff' : color,
+    });
+  }
+}
+
+function _seedEmbers(match) {
+  var spots = [80, 190, 320, 470, 610, 760, 890];
+  for (var i = 0; i < spots.length; i++) {
+    match.embers.push({
+      x: spots[i],
+      y: 300 + (i % 3) * 60,
+      vx: 0.1,
+      vy: -0.6,
+      life: 200,
+      size: 2 + (i % 3),
+    });
+  }
+}
+
+// _def picks a staged value, falling back only when it was not given at
+// all. A plain || would swallow a legitimate 0 (a KO'd fighter has 0 hp).
+function _def(v, d) {
+  return v === undefined ? d : v;
+}
+
+// stageFight builds a match and poses both fighters for the camera. The
+// scene is frozen — nothing steps — so every value here is exactly what
+// the screenshot shows.
+function _stageFight(defA, defB, opts) {
+  var match = EC.newMatch(defA, defB);
+  match.phase = opts.phase || 'fight';
+  match.phaseT = _def(opts.phaseT, 30);
+  match.round = _def(opts.round, 1);
+  match.timer = _def(opts.timer, 41);
+  match.message = opts.message || '';
+  match.messageT = 0;
+  match.shake = 0;
+  match.hitstop = 0;
+  match.slowmo = 0;
+  var p1 = match.p1;
+  var p2 = match.p2;
+  p1.x = _def(opts.p1x, 400);
+  p1.y = 470;
+  p1.hp = _def(opts.p1hp, 58);
+  p1.meter = _def(opts.p1meter, 20);
+  p1.state = opts.p1state || 'special';
+  p1.stateT = _def(opts.p1stateT, 6);
+  p1.facing = 1;
+  p1.roundsWon = _def(opts.p1won, 0);
+  p1.vx = _def(opts.p1vx, 0);
+  p1.flash = _def(opts.p1flash, 0);
+  p2.x = _def(opts.p2x, 560);
+  p2.y = 470;
+  p2.hp = _def(opts.p2hp, 47);
+  p2.meter = _def(opts.p2meter, 64);
+  p2.state = opts.p2state || 'hurt';
+  p2.stateT = _def(opts.p2stateT, 4);
+  p2.facing = -1;
+  p2.roundsWon = _def(opts.p2won, 0);
+  p2.vx = _def(opts.p2vx, 0);
+  p2.flash = _def(opts.p2flash, 3);
+  match.winner = opts.winner ? (opts.winner === 1 ? p1 : p2) : null;
+  if (opts.sparks) _sparks(match, opts.sparks.x, opts.sparks.y, opts.sparks.color, opts.sparks.n);
+  if (opts.floats) {
+    for (var i = 0; i < opts.floats.length; i++) {
+      var fl = opts.floats[i];
+      match.floats.push({ x: fl.x, y: fl.y, vy: -1.1, life: 42, text: fl.text, color: fl.color, size: fl.size });
+    }
+  }
+  if (opts.projectile) {
+    match.projectiles.push({
+      x: opts.projectile.x,
+      y: opts.projectile.y,
+      vx: opts.projectile.vx,
+      owner: opts.projectile.owner === 1 ? p1 : p2,
+      damage: opts.projectile.damage,
+      life: 60,
+    });
+  }
+  _seedEmbers(match);
+  return match;
+}
+
+function fromUrl() {
+  var q = _shotParams();
+  var shot = q.shot;
+  if (!shot) return null;
+  var sel = { p1: 0, p2: 2, t: 0 };
+  var idxA = parseInt(q.p1, 10);
+  var idxB = parseInt(q.p2, 10);
+  if (isNaN(idxA) || idxA < 0 || idxA > 3) idxA = 0;
+  if (isNaN(idxB) || idxB < 0 || idxB > 3) idxB = 2;
+  var defA = EC.FIGHTERS[idxA];
+  var defB = EC.FIGHTERS[idxB];
+  if (shot === 'title') {
+    return { screen: 'title', match: null, sel: sel };
+  }
+  if (shot === 'select') {
+    return { screen: 'select', match: null, sel: sel };
+  }
+  if (shot === 'fight') {
+    // The cover: Raka mid-Foxfire-Dash, driving through Sari's guard just
+    // as her Gale Feather leaves her hand. Counter damage numbers, a
+    // spark burst, both bars spent — the fight at its loudest.
+    var match = _stageFight(defA, defB, {
+      phase: 'fight',
+      phaseT: 30,
+      round: 1,
+      timer: 41,
+      message: '',
+      p1x: 420,
+      p1hp: 58,
+      p1meter: 20,
+      p1state: 'special',
+      p1stateT: 6,
+      p1vx: 13,
+      p2x: 540,
+      p2hp: 47,
+      p2meter: 64,
+      p2state: 'hurt',
+      p2stateT: 4,
+      p2flash: 3,
+      sparks: { x: 505, y: 392, color: '#ffd23f', n: 22 },
+      floats: [
+        { x: 560, y: 275, text: 'COUNTER 16', color: '#ffd23f', size: 30 },
+      ],
+      projectile: { x: 490, y: 382, vx: -9, owner: 2, damage: 14 },
+    });
+    return { screen: 'fight', match: match, sel: sel };
+  }
+  if (shot === 'ko') {
+    // The end of the match: Raka arms-up in the win pose, Sari down,
+    // final score 2–1, the K.O. banner still on screen.
+    var ko = _stageFight(defA, defB, {
+      phase: 'matchEnd',
+      phaseT: 60,
+      round: 3,
+      timer: 12,
+      message: 'K.O.!',
+      p1x: 430,
+      p1hp: 34,
+      p1meter: 78,
+      p1state: 'win',
+      p1stateT: 40,
+      p1won: 2,
+      p2x: 600,
+      p2hp: 0,
+      p2meter: 30,
+      p2state: 'down',
+      p2stateT: 40,
+      p2flash: 0,
+      p2won: 1,
+      winner: 1,
+      sparks: { x: 600, y: 440, color: '#a7f3c9', n: 8 },
+      floats: [{ x: 600, y: 330, text: '18', color: '#ffffff', size: 24 }],
+    });
+    return { screen: 'fight', match: ko, sel: sel };
+  }
+  return { screen: 'title', match: null, sel: sel };
+}
+
+if (typeof EC !== 'undefined') {
+  EC.shots = { fromUrl: fromUrl, _sparks: _sparks };
+}

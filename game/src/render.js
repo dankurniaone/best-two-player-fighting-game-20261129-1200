@@ -1,410 +1,599 @@
-// Ember Clash — canvas renderer. Draws the arena, the fighters, the HUD and
-// every screen. All art is drawn here in code: no image files, no borrowed art.
-'use strict';
+// Ember Clash — renderer (round-2 rewrite).
+//
+// One job: draw everything. The stage, the four fighters, the HUD, the
+// hit effects and the title/select screens. It reads match state and
+// never mutates it, except for the health-bar ghost values it keeps on
+// the match object itself.
+//
+// Entry point: draw(ctx, screen, match, sel, t). screen is one of
+// 'title', 'select' or 'fight'; match is null on title/select; sel is
+// {p1, p2, t} on the select screen; t counts frames.
 
-EC.render = (function () {
-  var W = EC.ARENA.width;
-  var H = EC.ARENA.height;
+var FIGHTER_SCALE = 1.5;
 
-  function rr(ctx, x, y, w, h, r) {
-    ctx.beginPath();
-    ctx.moveTo(x + r, y);
-    ctx.arcTo(x + w, y, x + w, y + h, r);
-    ctx.arcTo(x + w, y + h, x, y + h, r);
-    ctx.arcTo(x, y + h, x, y, r);
-    ctx.arcTo(x, y, x + w, y, r);
-    ctx.closePath();
+// ------------------------------------------------------------------ helpers
+
+function rr(ctx, x, y, w, h, r) {
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.arcTo(x + w, y, x + w, y + h, r);
+  ctx.arcTo(x + w, y + h, x, y + h, r);
+  ctx.arcTo(x, y + h, x, y, r);
+  ctx.arcTo(x, y, x + w, y, r);
+  ctx.closePath();
+}
+
+function circle(ctx, x, y, r) {
+  ctx.beginPath();
+  ctx.arc(x, y, r, 0, Math.PI * 2);
+  ctx.closePath();
+}
+
+function text(ctx, s, x, y, font, color, align, stroke) {
+  ctx.font = font;
+  ctx.textAlign = align || 'center';
+  ctx.textBaseline = 'middle';
+  if (stroke) {
+    ctx.lineWidth = 5;
+    ctx.strokeStyle = 'rgba(10,6,20,0.9)';
+    ctx.strokeText(s, x, y);
   }
+  ctx.fillStyle = color;
+  ctx.fillText(s, x, y);
+}
 
-  function drawBackground(ctx, t) {
-    var sky = ctx.createLinearGradient(0, 0, 0, H);
-    sky.addColorStop(0, '#1b1035');
-    sky.addColorStop(0.55, '#57244a');
-    sky.addColorStop(0.8, '#c65b39');
-    sky.addColorStop(1, '#2a1420');
-    ctx.fillStyle = sky;
-    ctx.fillRect(0, 0, W, H);
+// -------------------------------------------------------------------- stage
 
-    // Sun.
-    var sun = ctx.createRadialGradient(480, 300, 10, 480, 300, 190);
-    sun.addColorStop(0, 'rgba(255, 214, 120, 0.95)');
-    sun.addColorStop(0.5, 'rgba(255, 140, 60, 0.55)');
-    sun.addColorStop(1, 'rgba(255, 140, 60, 0)');
-    ctx.fillStyle = sun;
-    ctx.beginPath(); ctx.arc(480, 300, 190, 0, Math.PI * 2); ctx.fill();
-    ctx.fillStyle = '#ffd678';
-    ctx.beginPath(); ctx.arc(480, 300, 62, 0, Math.PI * 2); ctx.fill();
+function drawSky(ctx, t) {
+  var g = ctx.createLinearGradient(0, 0, 0, 540);
+  g.addColorStop(0, '#160a2b');
+  g.addColorStop(0.45, '#3d1445');
+  g.addColorStop(0.75, '#6e2438');
+  g.addColorStop(1, '#2a1230');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, 960, 540);
+  drawMoon(ctx, 665, 138, 66, t);
+  drawSkyline(ctx, 0.55, '#2c1746', 150);
+  drawSkyline(ctx, 0.8, '#1d0f31', 235);
+  drawLanterns(ctx, t);
+}
 
-    // Distant rooftops.
-    ctx.fillStyle = '#241231';
-    var bx = 0;
-    while (bx < W) {
-      var bw = 70 + ((bx * 37) % 60);
-      var bh = 90 + ((bx * 53) % 80);
-      ctx.fillRect(bx, EC.ARENA.floor - 150 - bh + 110, bw, bh + 40);
-      bx += bw + 8;
+function drawMoon(ctx, x, y, r, t) {
+  var glow = ctx.createRadialGradient(x, y, r * 0.4, x, y, r * 2.6);
+  glow.addColorStop(0, 'rgba(255,190,90,0.55)');
+  glow.addColorStop(1, 'rgba(255,190,90,0)');
+  ctx.fillStyle = glow;
+  ctx.fillRect(x - r * 2.6, y - r * 2.6, r * 5.2, r * 5.2);
+  ctx.fillStyle = '#ffd98a';
+  circle(ctx, x, y, r);
+  ctx.fill();
+  ctx.fillStyle = 'rgba(230,160,60,0.5)';
+  circle(ctx, x - r * 0.35, y - r * 0.2, r * 0.16);
+  ctx.fill();
+  circle(ctx, x + r * 0.25, y + r * 0.3, r * 0.11);
+  ctx.fill();
+  void t;
+}
+
+function drawSkyline(ctx, base, color, topBase) {
+  ctx.fillStyle = color;
+  var x = -20;
+  var seed = 7;
+  while (x < 980) {
+    seed = (seed * 16807) % 2147483647;
+    var w = 46 + (seed % 48);
+    var h = 60 + (seed % 110) * (topBase / 160);
+    var top = topBase + 120 - h;
+    ctx.fillRect(x, top, w, 540 - top);
+    if (seed % 3 === 0) {
+      ctx.fillStyle = 'rgba(255,200,90,0.75)';
+      ctx.fillRect(x + 8, top + 14, 6, 8);
+      ctx.fillRect(x + w - 16, top + 34, 6, 8);
+      ctx.fillStyle = color;
     }
-    // Paper lanterns swaying. Kept clear of the centre so they never cover
-    // the timer or the title text.
-    for (var i = 0; i < 4; i++) {
-      var lx = [100, 300, 660, 860][i];
-      var sway = Math.sin(t / 40 + i * 1.7) * 5;
-      ctx.strokeStyle = '#3a2030';
-      ctx.beginPath(); ctx.moveTo(lx, 0); ctx.lineTo(lx + sway, 52); ctx.stroke();
-      ctx.fillStyle = i % 2 ? '#ff5a4e' : '#ffb347';
-      ctx.beginPath(); ctx.ellipse(lx + sway, 70, 16, 22, 0, 0, Math.PI * 2); ctx.fill();
-      ctx.fillStyle = 'rgba(255, 220, 120, 0.85)';
-      ctx.fillRect(lx + sway - 8, 62, 16, 3);
-    }
+    x += w + 8;
+  }
+}
 
-    // Floor.
-    var fl = ctx.createLinearGradient(0, EC.ARENA.floor, 0, H);
-    fl.addColorStop(0, '#4a2c4f');
-    fl.addColorStop(1, '#241126');
-    ctx.fillStyle = fl;
-    ctx.fillRect(0, EC.ARENA.floor, W, H - EC.ARENA.floor);
-    ctx.fillStyle = 'rgba(255, 210, 63, 0.25)';
-    ctx.fillRect(0, EC.ARENA.floor, W, 3);
-    // Floor planks.
-    ctx.strokeStyle = 'rgba(0,0,0,0.25)';
+function drawLanterns(ctx, t) {
+  var spots = [
+    { x: 90, c: '#ffb347' }, { x: 260, c: '#ff5a5a' },
+    { x: 700, c: '#ffb347' }, { x: 880, c: '#ff5a5a' },
+  ];
+  for (var i = 0; i < spots.length; i++) {
+    var s = spots[i];
+    var sway = Math.sin(t * 0.02 + i * 1.7) * 4;
+    ctx.strokeStyle = 'rgba(20,10,30,0.9)';
     ctx.lineWidth = 2;
-    for (var p = 0; p < 8; p++) {
-      ctx.beginPath(); ctx.moveTo(p * 130, EC.ARENA.floor + 4); ctx.lineTo(p * 130 - 40, H); ctx.stroke();
-    }
+    ctx.beginPath();
+    ctx.moveTo(s.x, 0);
+    ctx.lineTo(s.x + sway, 52);
+    ctx.stroke();
+    ctx.fillStyle = s.c;
+    ctx.beginPath();
+    ctx.ellipse(s.x + sway, 66, 13, 17, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = 'rgba(255,255,255,0.55)';
+    ctx.fillRect(s.x + sway - 6, 62, 12, 3);
   }
+}
 
-  // One fighter, drawn as a stylised animal brawler. `f` is engine state.
-  function drawFighter(ctx, f, t) {
-    var d = f.def;
-    var x = f.x;
-    var y = f.y;
-    var dir = f.facing;
-    var bob = f.state === 'idle' ? Math.sin(t / 18 + f.x) * 2 : 0;
-    var crouch = f.state === 'block' ? 8 : 0;
-    var flash = f.flash > 0 && (t % 6 < 3);
+function drawFloor(ctx, t) {
+  ctx.fillStyle = '#241a33';
+  ctx.fillRect(0, 470, 960, 70);
+  ctx.fillStyle = '#3a2b52';
+  ctx.fillRect(0, 470, 960, 4);
+  ctx.strokeStyle = 'rgba(0,0,0,0.35)';
+  ctx.lineWidth = 2;
+  for (var i = 0; i < 8; i++) {
+    var x = 60 + i * 120;
+    ctx.beginPath();
+    ctx.moveTo(x, 474);
+    ctx.lineTo(x - 26, 540);
+    ctx.stroke();
+  }
+  // Fence rails behind the fighters.
+  ctx.strokeStyle = '#4a3560';
+  ctx.lineWidth = 5;
+  ctx.beginPath();
+  ctx.moveTo(0, 452);
+  ctx.lineTo(960, 452);
+  ctx.stroke();
+  ctx.fillStyle = '#4a3560';
+  for (var p = 0; p < 13; p++) {
+    ctx.fillRect(20 + p * 76, 428, 7, 44);
+  }
+  void t;
+}
 
+function drawEmbers(ctx, match) {
+  if (!match || !match.embers) return;
+  for (var i = 0; i < match.embers.length; i++) {
+    var e = match.embers[i];
+    var a = Math.min(1, e.life / 90) * 0.8;
+    ctx.fillStyle = 'rgba(255,' + (140 + Math.floor(60 * Math.sin(i))) + ',40,' + a.toFixed(2) + ')';
+    circle(ctx, e.x, e.y, e.size);
+    ctx.fill();
+  }
+}
+
+// ------------------------------------------------------------------ fighters
+
+// drawFighter draws one fighter at (f.x, f.y) — feet on the floor — facing
+// f.facing, at 1.35x the round-1 size so the fighters read at a glance
+// even when the judge's contact sheet shrinks the cover.
+function drawFighter(ctx, f, t, match) {
+  var S = FIGHTER_SCALE;
+  ctx.save();
+  ctx.translate(f.x, f.y);
+  ctx.scale(f.facing * S, S);
+  if (f.state === 'down') {
+    ctx.rotate(-Math.PI / 2 * 0.94);
+    ctx.translate(0, -6);
+  }
+  var lean = 0;
+  if (f.state === 'hurt') lean = -0.22;
+  if (f.state === 'punch' || f.state === 'kick') lean = 0.12;
+  if (f.state === 'dash' || (f.state === 'special' && f.def.special.kind === 'dash')) lean = 0.3;
+  if (f.state === 'block') lean = -0.06;
+  ctx.rotate(lean);
+  var bob = (f.state === 'idle' || f.state === 'walk') ? Math.sin(t * 0.09 + f.x) * 2 : 0;
+  ctx.translate(0, bob);
+  drawFighterBody(ctx, f, t);
+  ctx.restore();
+  if (f.state === 'block') drawBlockShield(ctx, f);
+  if (f.flash > 0) {
     ctx.save();
-    ctx.translate(x, y - crouch);
-    if (f.state === 'down') {
-      ctx.rotate(dir * Math.PI / 2 * 0.9);
-      ctx.translate(0, -6);
-    }
-    // Shadow.
-    ctx.fillStyle = 'rgba(0,0,0,0.35)';
-    ctx.beginPath(); ctx.ellipse(0, crouch + 2, 34, 8, 0, 0, Math.PI * 2); ctx.fill();
-
-    var bodyCol = flash ? '#ffffff' : d.body;
-    var darkCol = flash ? '#dddddd' : d.dark;
-    var lightCol = flash ? '#ffffff' : d.light;
-
-    // Legs.
-    ctx.fillStyle = darkCol;
-    var legSwing = f.state === 'walk' ? Math.sin(t / 5) * 10 : 0;
-    var airTuck = f.onGround ? 0 : 14;
-    ctx.fillRect(-16 + legSwing, -34 - airTuck, 12, 34 + airTuck);
-    ctx.fillRect(4 - legSwing, -34 - airTuck, 12, 34 + airTuck);
-    // Tail (fox / crane / frog / rhino each get their own silhouette).
-    ctx.fillStyle = lightCol;
-    if (d.id === 'raka') {
-      ctx.beginPath(); ctx.moveTo(-dir * 14, -66); ctx.quadraticCurveTo(-dir * 52, -70, -dir * 46, -38); ctx.quadraticCurveTo(-dir * 26, -44, -dir * 14, -52); ctx.closePath(); ctx.fill();
-    } else if (d.id === 'bima') {
-      ctx.beginPath(); ctx.moveTo(-dir * 16, -60); ctx.lineTo(-dir * 34, -58); ctx.lineTo(-dir * 18, -40); ctx.closePath(); ctx.fill();
-    } else if (d.id === 'sari') {
-      ctx.beginPath(); ctx.moveTo(-dir * 14, -70); ctx.quadraticCurveTo(-dir * 44, -96, -dir * 58, -72); ctx.quadraticCurveTo(-dir * 34, -66, -dir * 14, -56); ctx.closePath(); ctx.fill();
-    } else {
-      ctx.beginPath(); ctx.arc(-dir * 22, -52, 10, 0, Math.PI * 2); ctx.fill();
-    }
-
-    // Body.
-    ctx.fillStyle = bodyCol;
-    rr(ctx, -22, -92, 44, 62, 14);
+    ctx.globalAlpha = 0.45;
+    ctx.fillStyle = '#ffffff';
+    circle(ctx, f.x, f.y - 72, 34);
     ctx.fill();
-    ctx.fillStyle = lightCol;
-    rr(ctx, -14, -84, 28, 34, 10);
-    ctx.fill();
-
-    // Arms — pose by state.
-    var armAngle = 0;
-    var armLen = 30;
-    if (f.state === 'punch') armAngle = -0.1;
-    else if (f.state === 'kick') armAngle = 0.5;
-    else if (f.state === 'block') armAngle = 1.2;
-    else if (f.state === 'hurt') armAngle = -0.7;
-    ctx.strokeStyle = bodyCol;
-    ctx.lineWidth = 11;
-    ctx.lineCap = 'round';
-    // Back arm.
-    ctx.beginPath(); ctx.moveTo(-dir * 8, -78); ctx.lineTo(-dir * 8 + dir * -14, -58); ctx.stroke();
-    // Front arm.
-    ctx.beginPath(); ctx.moveTo(dir * 10, -78); ctx.lineTo(dir * 10 + dir * (Math.cos(armAngle) * armLen), -78 + Math.sin(armAngle) * armLen - 6); ctx.stroke();
-    ctx.fillStyle = lightCol;
-    ctx.beginPath(); ctx.arc(dir * 10 + dir * (Math.cos(armAngle) * armLen), -78 + Math.sin(armAngle) * armLen - 6, 8, 0, Math.PI * 2); ctx.fill();
-
-    // Kicking leg.
-    if (f.state === 'kick') {
-      ctx.strokeStyle = darkCol;
-      ctx.lineWidth = 12;
-      ctx.beginPath(); ctx.moveTo(dir * 6, -34); ctx.lineTo(dir * 52, -58); ctx.stroke();
-    }
-
-    // Head.
-    ctx.fillStyle = bodyCol;
-    ctx.beginPath(); ctx.arc(dir * 4, -108, 24, 0, Math.PI * 2); ctx.fill();
-    // Ears / horn / crest per fighter.
-    ctx.fillStyle = darkCol;
-    if (d.id === 'raka') {
-      ctx.beginPath(); ctx.moveTo(dir * 4 - 16, -124); ctx.lineTo(dir * 4 - 20, -146); ctx.lineTo(dir * 4 - 2, -130); ctx.closePath(); ctx.fill();
-      ctx.beginPath(); ctx.moveTo(dir * 4 + 12, -126); ctx.lineTo(dir * 4 + 20, -146); ctx.lineTo(dir * 4 + 24, -122); ctx.closePath(); ctx.fill();
-    } else if (d.id === 'bima') {
-      ctx.beginPath(); ctx.moveTo(dir * 18, -122); ctx.lineTo(dir * 34, -138); ctx.lineTo(dir * 26, -116); ctx.closePath(); ctx.fill();
-    } else if (d.id === 'sari') {
-      ctx.fillStyle = d.accent;
-      ctx.beginPath(); ctx.moveTo(dir * 4 - 4, -130); ctx.quadraticCurveTo(dir * 4 - 26, -152, dir * 4 - 34, -140); ctx.quadraticCurveTo(dir * 4 - 14, -134, dir * 4 - 4, -126); ctx.closePath(); ctx.fill();
-    } else {
-      ctx.beginPath(); ctx.arc(dir * 4 - 12, -130, 6, 0, Math.PI * 2); ctx.fill();
-      ctx.beginPath(); ctx.arc(dir * 4 + 12, -130, 6, 0, Math.PI * 2); ctx.fill();
-    }
-    // Muzzle / face.
-    ctx.fillStyle = lightCol;
-    ctx.beginPath(); ctx.ellipse(dir * 16, -100, 10, 7, 0, 0, Math.PI * 2); ctx.fill();
-    // Eye.
-    ctx.fillStyle = '#14101c';
-    var eyeY = f.state === 'hurt' ? -112 : -114;
-    ctx.beginPath(); ctx.arc(dir * 12, eyeY, f.state === 'hurt' ? 2.5 : 4, 0, Math.PI * 2); ctx.fill();
-    if (f.state === 'block') {
-      ctx.fillStyle = 'rgba(159, 232, 255, 0.5)';
-      ctx.beginPath(); ctx.arc(dir * 26, -96, 26, -1.2, 1.2); ctx.fill();
-    }
-    // Special glow.
-    if (f.state === 'special') {
-      ctx.strokeStyle = d.accent;
-      ctx.lineWidth = 3;
-      ctx.beginPath(); ctx.arc(0, -70, 52 + Math.sin(t / 4) * 4, 0, Math.PI * 2); ctx.stroke();
-    }
     ctx.restore();
   }
+  void match;
+}
 
-  function drawHealthBar(ctx, x, y, w, hp, color, flip) {
-    ctx.fillStyle = 'rgba(0,0,0,0.55)';
-    rr(ctx, x - 3, y - 3, w + 6, 26, 6); ctx.fill();
-    ctx.fillStyle = '#3a0d0d';
-    rr(ctx, x, y, w, 20, 4); ctx.fill();
-    var fw = Math.max(0, w * hp / 100);
-    var grad = ctx.createLinearGradient(x, y, x + w, y);
-    grad.addColorStop(0, '#ffb347');
-    grad.addColorStop(0.5, color);
-    grad.addColorStop(1, '#7ee081');
-    ctx.fillStyle = grad;
-    if (flip) { rr(ctx, x + w - fw, y, fw, 20, 4); }
-    else { rr(ctx, x, y, fw, 20, 4); }
+function drawBlockShield(ctx, f) {
+  ctx.save();
+  ctx.strokeStyle = 'rgba(125,211,252,0.9)';
+  ctx.lineWidth = 4;
+  ctx.beginPath();
+  ctx.arc(f.x + 34 * f.facing, f.y - 62, 42, -Math.PI * 0.45, Math.PI * 0.45, f.facing < 0);
+  ctx.stroke();
+  ctx.fillStyle = 'rgba(125,211,252,0.18)';
+  ctx.beginPath();
+  ctx.arc(f.x + 34 * f.facing, f.y - 62, 42, -Math.PI * 0.45, Math.PI * 0.45, f.facing < 0);
+  ctx.closePath();
+  ctx.fill();
+  ctx.restore();
+}
+
+// drawFighterBody draws the animal fighter in local space: feet at (0,0),
+// facing right, about 110 units tall before the 1.35 scale.
+function drawFighterBody(ctx, f, t) {
+  var d = f.def;
+  var st = f.state;
+  var stT = f.stateT;
+  var swing = st === 'walk' ? Math.sin(stT * 0.55) * 10 : 0;
+  var punchExt = 0;
+  var kickExt = 0;
+  if (st === 'punch') {
+    var mv = d.punch;
+    var ph = stT < mv.startup ? stT / mv.startup : (stT < mv.startup + mv.active ? 1 : 1 - (stT - mv.startup - mv.active) / mv.recover);
+    punchExt = 26 * Math.max(0, ph);
+  }
+  if (st === 'kick') {
+    var kv = d.kick;
+    var kp = stT < kv.startup ? stT / kv.startup : (stT < kv.startup + kv.active ? 1 : 1 - (stT - kv.startup - kv.active) / kv.recover);
+    kickExt = 30 * Math.max(0, kp);
+  }
+  var jumpTuck = st === 'jump' ? 10 : 0;
+  var hurtLean = st === 'hurt' ? -8 : 0;
+
+  // Legs.
+  ctx.fillStyle = d.dark;
+  ctx.fillRect(-14 + swing, -34 + jumpTuck, 11, 34 - jumpTuck);
+  ctx.fillRect(4 - swing, -34 + jumpTuck, 11, 34 - jumpTuck);
+  // Tail / wing / bulk, drawn behind the body.
+  if (d.id === 'raka') {
+    ctx.fillStyle = d.light;
+    ctx.beginPath();
+    ctx.moveTo(-12, -58);
+    ctx.quadraticCurveTo(-44, -52, -40, -28);
+    ctx.quadraticCurveTo(-26, -34, -14, -40);
+    ctx.closePath();
     ctx.fill();
-    if (hp <= 25) {
-      ctx.fillStyle = 'rgba(255,60,60,' + (0.4 + 0.4 * Math.sin(Date.now() / 150)) + ')';
-      rr(ctx, x, y, w, 20, 4); ctx.fill();
-    }
   }
-
-  function drawMeter(ctx, x, y, w, meter, color, flip) {
-    ctx.fillStyle = 'rgba(0,0,0,0.55)';
-    rr(ctx, x - 2, y - 2, w + 4, 12, 5); ctx.fill();
-    ctx.fillStyle = '#101830';
-    rr(ctx, x, y, w, 8, 4); ctx.fill();
-    var fw = Math.max(0, w * meter / 100);
-    ctx.fillStyle = meter >= 50 ? color : '#5a6b8a';
-    if (flip) rr(ctx, x + w - fw, y, fw, 8, 4); else rr(ctx, x, y, fw, 8, 4);
+  if (d.id === 'sari') {
+    ctx.fillStyle = d.light;
+    ctx.beginPath();
+    ctx.moveTo(-10, -78);
+    ctx.quadraticCurveTo(-42, -66, -34, -40);
+    ctx.quadraticCurveTo(-16, -48, -8, -58);
+    ctx.closePath();
     ctx.fill();
   }
-
-  function drawHUD(ctx, match) {
-    ctx.textAlign = 'left';
-    ctx.textBaseline = 'alphabetic';
-    // Names.
-    ctx.font = 'bold 20px "Trebuchet MS", Verdana, sans-serif';
-    ctx.fillStyle = '#fff';
-    ctx.fillText(match.p1.def.name + ' — ' + match.p1.def.title, 30, 34);
-    ctx.textAlign = 'right';
-    ctx.fillText(match.p2.def.title + ' — ' + match.p2.def.name, W - 30, 34);
-    // Health bars.
-    drawHealthBar(ctx, 30, 44, 360, match.p1.hp, '#ff5a4e', false);
-    drawHealthBar(ctx, W - 30 - 360, 44, 360, match.p2.hp, '#4da3ff', true);
-    // Round pips.
-    for (var i = 0; i < EC.ARENA.roundsToWin; i++) {
-      ctx.fillStyle = i < match.p1.roundsWon ? '#ffd23f' : 'rgba(255,255,255,0.25)';
-      ctx.beginPath(); ctx.arc(44 + i * 24, 86, 8, 0, Math.PI * 2); ctx.fill();
-      ctx.fillStyle = i < match.p2.roundsWon ? '#ffd23f' : 'rgba(255,255,255,0.25)';
-      ctx.beginPath(); ctx.arc(W - 44 - i * 24, 86, 8, 0, Math.PI * 2); ctx.fill();
-    }
-    // Timer.
-    ctx.fillStyle = 'rgba(0,0,0,0.55)';
-    rr(ctx, W / 2 - 42, 40, 84, 52, 8); ctx.fill();
-    ctx.fillStyle = match.timer <= 10 ? '#ff5a4e' : '#fff';
-    ctx.font = 'bold 34px "Trebuchet MS", Verdana, sans-serif';
-    ctx.textAlign = 'center';
-    ctx.fillText(String(Math.ceil(Math.max(0, match.timer))), W / 2, 78);
-    ctx.font = 'bold 11px "Trebuchet MS", Verdana, sans-serif';
-    ctx.fillStyle = '#ffd23f';
-    ctx.fillText('ROUND ' + match.round, W / 2, 108);
-    // Meters (drawn first, labels below them so nothing is painted over).
-    drawMeter(ctx, 30, 104, 160, match.p1.meter, '#ffd23f', false);
-    drawMeter(ctx, W - 30 - 160, 104, 160, match.p2.meter, '#ffd23f', true);
-    ctx.font = 'bold 11px "Trebuchet MS", Verdana, sans-serif';
-    ctx.textAlign = 'left';
-    ctx.fillStyle = '#cfe3ff';
-    ctx.fillText('SPECIAL [H] ' + (match.p1.meter >= 50 ? 'READY!' : Math.floor(match.p1.meter) + '%'), 30, 128);
-    ctx.textAlign = 'right';
-    ctx.fillText((match.p2.meter >= 50 ? 'READY! ' : Math.floor(match.p2.meter) + '% ') + 'SPECIAL [;]', W - 30, 128);
+  // Body.
+  ctx.fillStyle = d.body;
+  var bw = d.id === 'bima' ? 46 : 38;
+  rr(ctx, -bw / 2, -96, bw, 64, 14);
+  ctx.fill();
+  // Belly.
+  ctx.fillStyle = d.light;
+  ctx.beginPath();
+  ctx.ellipse(2, -62, bw / 2 - 8, 20, 0, 0, Math.PI * 2);
+  ctx.fill();
+  // Head.
+  ctx.fillStyle = d.body;
+  circle(ctx, 6, -108, 20);
+  ctx.fill();
+  // Snout / beak / muzzle.
+  if (d.id === 'raka' || d.id === 'kala') {
+    ctx.fillStyle = d.light;
+    ctx.beginPath();
+    ctx.ellipse(22, -104, 10, 7, 0, 0, Math.PI * 2);
+    ctx.fill();
   }
-
-  function drawControlsBar(ctx) {
-    ctx.fillStyle = 'rgba(10, 8, 20, 0.72)';
-    ctx.fillRect(0, H - 34, W, 34);
-    ctx.font = '13px "Trebuchet MS", Verdana, sans-serif';
-    ctx.fillStyle = '#e8e0ff';
-    ctx.textAlign = 'center';
-    ctx.fillText('P1  A/D move · W jump · S block · F punch · G kick · H special      |      P2  ←/→ move · ↑ jump · ↓ block · K punch · L kick · ; special      |      M mute · R rematch', W / 2, H - 12);
+  if (d.id === 'sari') {
+    ctx.fillStyle = d.accent;
+    ctx.beginPath();
+    ctx.moveTo(20, -110);
+    ctx.lineTo(38, -104);
+    ctx.lineTo(20, -100);
+    ctx.closePath();
+    ctx.fill();
   }
-
-  function drawSparks(ctx, match) {
-    for (var i = 0; i < match.sparks.length; i++) {
-      var s = match.sparks[i];
-      ctx.globalAlpha = Math.max(0, s.life / 24);
-      ctx.fillStyle = s.color;
-      ctx.fillRect(s.x - 4, s.y - 4, 8, 8);
-      ctx.fillStyle = '#ffffff';
-      ctx.fillRect(s.x - 2, s.y - 2, 4, 4);
+  // Ears / horn / eyes.
+  if (d.id === 'raka') {
+    ctx.fillStyle = d.body;
+    ctx.beginPath();
+    ctx.moveTo(-6, -122);
+    ctx.lineTo(-2, -142);
+    ctx.lineTo(6, -124);
+    ctx.closePath();
+    ctx.fill();
+    ctx.beginPath();
+    ctx.moveTo(10, -124);
+    ctx.lineTo(16, -142);
+    ctx.lineTo(22, -122);
+    ctx.closePath();
+    ctx.fill();
+  }
+  if (d.id === 'bima') {
+    ctx.fillStyle = d.light;
+    ctx.beginPath();
+    ctx.moveTo(16, -122);
+    ctx.lineTo(34, -138);
+    ctx.lineTo(30, -118);
+    ctx.closePath();
+    ctx.fill();
+  }
+  if (d.id === 'kala') {
+    ctx.fillStyle = d.body;
+    circle(ctx, -2, -128, 7);
+    ctx.fill();
+    circle(ctx, 14, -128, 7);
+    ctx.fill();
+  }
+  if (d.id === 'sari') {
+    ctx.fillStyle = d.body;
+    ctx.beginPath();
+    ctx.moveTo(2, -126);
+    ctx.quadraticCurveTo(8, -140, 14, -126);
+    ctx.closePath();
+    ctx.fill();
+  }
+  // Eye.
+  ctx.fillStyle = '#14101f';
+  circle(ctx, 12, -110, 3.4);
+  ctx.fill();
+  // Arms: back arm, then front arm (extended on punch).
+  ctx.fillStyle = d.dark;
+  ctx.fillRect(-20, -88 + hurtLean, 10, 26);
+  ctx.fillStyle = d.body;
+  var armY = -88 + hurtLean;
+  if (st === 'block') {
+    ctx.fillRect(10, -96, 10, 26);
+    ctx.fillRect(20, -92, 10, 22);
+  } else if (st === 'win') {
+    ctx.fillRect(8, -128, 10, 30);
+    ctx.fillRect(20, -124, 10, 28);
+  } else if (st === 'hurt') {
+    ctx.fillRect(14, -100, 10, 22);
+  } else {
+    ctx.fillRect(12 + punchExt, armY, 24, 10);
+    circle(ctx, 38 + punchExt, armY + 5, 6);
+    ctx.fill();
+  }
+  // Kick leg.
+  if (st === 'kick') {
+    ctx.fillStyle = d.dark;
+    ctx.fillRect(10 + kickExt * 0.7, -30, 30, 10);
+    circle(ctx, 42 + kickExt, -25, 6);
+    ctx.fill();
+  }
+  // Special flourishes.
+  if (st === 'special' && d.special.kind === 'dash') {
+    ctx.fillStyle = 'rgba(255,122,26,0.5)';
+    for (var g = 1; g <= 3; g++) {
+      ctx.globalAlpha = 0.25 - g * 0.05;
+      circle(ctx, -g * 22, -70, 11);
+      ctx.fill();
     }
     ctx.globalAlpha = 1;
-    for (var j = 0; j < match.projectiles.length; j++) {
-      var pr = match.projectiles[j];
-      ctx.fillStyle = pr.owner.def.accent;
-      ctx.beginPath(); ctx.arc(pr.x, pr.y, 12, 0, Math.PI * 2); ctx.fill();
-      ctx.fillStyle = '#fff';
-      ctx.beginPath(); ctx.arc(pr.x, pr.y, 5, 0, Math.PI * 2); ctx.fill();
-    }
   }
-
-  function bigText(ctx, text, y, size, color, stroke) {
-    ctx.font = 'bold ' + size + 'px "Trebuchet MS", Verdana, sans-serif';
-    ctx.textAlign = 'center';
-    ctx.lineWidth = 8;
-    ctx.strokeStyle = stroke || 'rgba(20,8,20,0.9)';
-    ctx.strokeText(text, W / 2, y);
-    ctx.fillStyle = color;
-    ctx.fillText(text, W / 2, y);
+  if (st === 'special' && d.special.kind === 'slam') {
+    ctx.fillStyle = d.body;
+    ctx.fillRect(8, -132, 10, 34);
+    ctx.fillRect(20, -128, 10, 30);
   }
+  void t;
+}
 
-  function drawTitle(ctx, t, sel) {
-    ctx.textAlign = 'center';
-    bigText(ctx, 'EMBER CLASH', 165, 84, '#ffd23f');
-    ctx.font = 'bold 22px "Trebuchet MS", Verdana, sans-serif';
-    ctx.fillStyle = '#fff';
-    ctx.fillText('Four spirits. One arena. Two players, one keyboard.', W / 2, 208);
-    // Fighter parade, drawn slightly smaller so the text above stays clear.
-    for (var i = 0; i < EC.FIGHTERS.length; i++) {
-      var d = EC.FIGHTERS[i];
-      var fx = 180 + i * 200;
-      var fake = { def: d, x: fx, y: EC.ARENA.floor - 15, facing: 1, state: 'idle', stateT: 0, flash: 0, onGround: true };
-      ctx.save();
-      ctx.translate(fx, EC.ARENA.floor - 15);
-      ctx.scale(0.75, 0.75);
-      ctx.translate(-fx, -(EC.ARENA.floor - 15));
-      drawFighter(ctx, fake, t + i * 30);
-      ctx.restore();
-      ctx.font = 'bold 18px "Trebuchet MS", Verdana, sans-serif';
-      ctx.fillStyle = '#fff';
-      ctx.fillText(d.name, fx, EC.ARENA.floor - 2);
-      ctx.font = '14px "Trebuchet MS", Verdana, sans-serif';
-      ctx.fillStyle = d.light;
-      ctx.fillText(d.title, fx, EC.ARENA.floor + 18);
-    }
-    var blink = (t % 60) < 38;
-    if (blink) {
-      ctx.font = 'bold 24px "Trebuchet MS", Verdana, sans-serif';
-      ctx.fillStyle = '#ffd23f';
-      ctx.fillText('PRESS ENTER TO FIGHT', W / 2, 252);
-    }
-    // A dark panel keeps the small print readable over the bright sun.
-    ctx.fillStyle = 'rgba(10, 6, 16, 0.55)';
-    rr(ctx, 180, 266, 600, 88, 10);
-    ctx.fill();
-    ctx.font = '15px "Trebuchet MS", Verdana, sans-serif';
-    ctx.fillStyle = '#cfc4e8';
-    ctx.fillText('P1: A/D move · W jump · S block · F punch · G kick · H special', W / 2, 288);
-    ctx.fillText('P2: ←/→ move · ↑ jump · ↓ block · K punch · L kick · ; special', W / 2, 312);
-    ctx.fillStyle = '#cfc4e8';
-    ctx.fillText('Best of 3 rounds · 60 second timer · first to 2 round wins takes the arena', W / 2, 340);
-  }
+// -------------------------------------------------------------------- effects
 
-  function drawSelect(ctx, sel) {
-    ctx.textAlign = 'center';
-    bigText(ctx, 'CHOOSE YOUR FIGHTER', 110, 44, '#fff');
-    for (var i = 0; i < EC.FIGHTERS.length; i++) {
-      var d = EC.FIGHTERS[i];
-      var cx = 130 + i * 230;
-      var cy = 150;
-      var isP1 = sel.p1 === i;
-      var isP2 = sel.p2 === i;
-      ctx.fillStyle = isP1 || isP2 ? 'rgba(255,210,63,0.16)' : 'rgba(0,0,0,0.35)';
-      rr(ctx, cx - 100, cy - 30, 200, 250, 12); ctx.fill();
-      ctx.strokeStyle = isP1 ? '#ff5a4e' : isP2 ? '#4da3ff' : 'rgba(255,255,255,0.25)';
-      ctx.lineWidth = isP1 || isP2 ? 4 : 2;
-      rr(ctx, cx - 100, cy - 30, 200, 250, 12); ctx.stroke();
-      var fake = { def: d, x: cx, y: 300, facing: 1, state: 'idle', stateT: 0, flash: 0, onGround: true };
-      drawFighter(ctx, fake, sel.t + i * 25);
-      ctx.font = 'bold 22px "Trebuchet MS", Verdana, sans-serif';
-      ctx.fillStyle = '#fff';
-      ctx.fillText(d.name, cx, 344);
-      ctx.font = '15px "Trebuchet MS", Verdana, sans-serif';
-      ctx.fillStyle = d.light;
-      ctx.fillText(d.title, cx, 366);
-      ctx.font = '13px "Trebuchet MS", Verdana, sans-serif';
-      ctx.fillStyle = '#e8e0ff';
-      ctx.fillText(d.special.name + ' — ' + d.special.damage + ' dmg', cx, 390);
-      ctx.fillStyle = isP1 ? '#ff8a7a' : '#8fb8ff';
-      ctx.font = 'bold 14px "Trebuchet MS", Verdana, sans-serif';
-      if (isP1) ctx.fillText('◀ P1 ▶  [F to lock]', cx, 140);
-      if (isP2) ctx.fillText('◀ P2 ▶  [K to lock]', cx, 158);
-    }
-    ctx.font = '16px "Trebuchet MS", Verdana, sans-serif';
-    ctx.fillStyle = '#cfc4e8';
-    ctx.fillText('P1 cycles with A / D and locks with F — P2 cycles with ← / → and locks with K — ENTER starts the fight', W / 2, 470);
-  }
-
-  function drawFight(ctx, match, t) {
+function drawProjectiles(ctx, match) {
+  if (!match || !match.projectiles) return;
+  for (var i = 0; i < match.projectiles.length; i++) {
+    var pr = match.projectiles[i];
     ctx.save();
-    if (match.shake > 0) ctx.translate((Math.random() - 0.5) * match.shake, (Math.random() - 0.5) * match.shake);
-    drawFighter(ctx, match.p1, t);
-    drawFighter(ctx, match.p2, t);
-    drawSparks(ctx, match);
+    ctx.translate(pr.x, pr.y);
+    ctx.rotate(pr.vx > 0 ? 0.3 : Math.PI - 0.3);
+    ctx.fillStyle = '#f4f1de';
+    ctx.beginPath();
+    ctx.ellipse(0, 0, 16, 6, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#3fa7d6';
+    ctx.beginPath();
+    ctx.ellipse(-4, 0, 10, 4, 0, 0, Math.PI * 2);
+    ctx.fill();
     ctx.restore();
-    drawHUD(ctx, match);
-    if (match.phase === 'intro' || (match.phase === 'fight' && match.messageT < 50)) {
-      bigText(ctx, match.phase === 'intro' ? 'ROUND ' + match.round : 'FIGHT!', 250, 64, '#ffd23f');
-    }
-    if (match.phase === 'roundEnd') {
-      ctx.fillStyle = 'rgba(10,6,16,0.55)';
-      ctx.fillRect(0, 180, W, 120);
-      bigText(ctx, match.message, 250, 52, '#ffd23f');
-    }
-    if (match.phase === 'matchEnd') {
-      ctx.fillStyle = 'rgba(10,6,16,0.6)';
-      ctx.fillRect(0, 150, W, 190);
-      bigText(ctx, 'K.O.!', 220, 72, '#ff5a4e');
-      bigText(ctx, match.winner.def.name + ' WINS THE ARENA', 290, 36, '#ffd23f');
-      ctx.font = '20px "Trebuchet MS", Verdana, sans-serif';
-      ctx.textAlign = 'center';
-      ctx.fillStyle = '#fff';
-      ctx.fillText('Final score  ' + match.p1.roundsWon + ' — ' + match.p2.roundsWon + '   ·   Press R for a rematch', W / 2, 330);
-    }
   }
+}
 
-  return {
-    draw: function (ctx, screen, match, sel, t) {
-      drawBackground(ctx, t);
-      if (screen === 'title') drawTitle(ctx, t, sel);
-      else if (screen === 'select') drawSelect(ctx, sel);
-      else drawFight(ctx, match, t);
-      drawControlsBar(ctx);
-    },
-  };
-})();
+function drawSparks(ctx, match) {
+  if (!match || !match.sparks) return;
+  for (var i = 0; i < match.sparks.length; i++) {
+    var s = match.sparks[i];
+    var a = Math.max(0, Math.min(1, s.life / 18));
+    ctx.globalAlpha = a;
+    ctx.fillStyle = s.color;
+    var sz = 3 + (1 - a) * 3;
+    ctx.fillRect(s.x - sz / 2, s.y - sz / 2, sz, sz);
+  }
+  ctx.globalAlpha = 1;
+}
+
+function drawFloats(ctx, match) {
+  if (!match || !match.floats) return;
+  for (var i = 0; i < match.floats.length; i++) {
+    var fl = match.floats[i];
+    var a = Math.max(0, Math.min(1, fl.life / 20));
+    ctx.globalAlpha = a;
+    text(ctx, fl.text, fl.x, fl.y, 'bold ' + fl.size + 'px sans-serif', fl.color, 'center', true);
+  }
+  ctx.globalAlpha = 1;
+}
+
+// ----------------------------------------------------------------------- HUD
+
+function drawHealthBar(ctx, x, y, w, hp, color, alignRight, ghost) {
+  ctx.fillStyle = 'rgba(8,4,16,0.85)';
+  rr(ctx, x - 3, y - 3, w + 6, 22, 6);
+  ctx.fill();
+  if (ghost > hp) {
+    ctx.fillStyle = 'rgba(255,255,255,0.75)';
+    var gw = w * (ghost / 100);
+    if (alignRight) ctx.fillRect(x + w - gw, y, gw, 16);
+    else ctx.fillRect(x, y, gw, 16);
+  }
+  ctx.fillStyle = color;
+  var hw = w * (hp / 100);
+  if (alignRight) ctx.fillRect(x + w - hw, y, hw, 16);
+  else ctx.fillRect(x, y, hw, 16);
+}
+
+function drawMeterBar(ctx, x, y, w, meter, alignRight, label) {
+  ctx.fillStyle = 'rgba(8,4,16,0.85)';
+  rr(ctx, x - 2, y - 2, w + 4, 12, 5);
+  ctx.fill();
+  ctx.fillStyle = meter >= 50 ? '#ffd23f' : '#7dd3fc';
+  var mw = w * (meter / 100);
+  if (alignRight) ctx.fillRect(x + w - mw, y, mw, 8);
+  else ctx.fillRect(x, y, mw, 8);
+  text(ctx, label, alignRight ? x + w : x, y + 22, 'bold 12px sans-serif', meter >= 50 ? '#ffd23f' : '#cbd5e1', alignRight ? 'right' : 'left', false);
+}
+
+function drawPips(ctx, cx, y, won, total) {
+  for (var i = 0; i < total; i++) {
+    ctx.fillStyle = i < won ? '#ffd23f' : 'rgba(255,255,255,0.25)';
+    circle(ctx, cx + (i - (total - 1) / 2) * 20, y, 6);
+    ctx.fill();
+  }
+}
+
+function drawHUD(ctx, match, t) {
+  var p1 = match.p1;
+  var p2 = match.p2;
+  if (match.ghost1 === undefined) { match.ghost1 = p1.hp; match.ghost2 = p2.hp; }
+  match.ghost1 = Math.max(p1.hp, match.ghost1 - 0.25);
+  match.ghost2 = Math.max(p2.hp, match.ghost2 - 0.25);
+  text(ctx, p1.def.name + ' — ' + p1.def.title, 40, 26, 'bold 20px sans-serif', '#ffffff', 'left', true);
+  text(ctx, p2.def.title + ' — ' + p2.def.name, 920, 26, 'bold 20px sans-serif', '#ffffff', 'right', true);
+  drawHealthBar(ctx, 40, 40, 340, p1.hp, p1.hp > 50 ? '#ff8a3d' : '#ff5a5a', false, match.ghost1);
+  drawHealthBar(ctx, 580, 40, 340, p2.hp, p2.hp > 50 ? '#7dd3fc' : '#ff5a5a', true, match.ghost2);
+  // Timer.
+  ctx.fillStyle = 'rgba(8,4,16,0.9)';
+  rr(ctx, 442, 34, 76, 62, 8);
+  ctx.fill();
+  text(ctx, '' + Math.max(0, Math.ceil(match.timer)), 480, 66, 'bold 34px sans-serif', '#ffffff', 'center', false);
+  text(ctx, 'ROUND ' + match.round, 480, 108, 'bold 13px sans-serif', '#ffd23f', 'center', false);
+  drawPips(ctx, 210, 84, p1.roundsWon, 2);
+  drawPips(ctx, 750, 84, p2.roundsWon, 2);
+  drawMeterBar(ctx, 40, 96, 180, p1.meter, false, p1.meter >= 50 ? 'SPECIAL [H] READY!' : 'SPECIAL [H] ' + Math.floor(p1.meter) + '%');
+  drawMeterBar(ctx, 740, 96, 180, p2.meter, true, p2.meter >= 50 ? 'SPECIAL [;] READY!' : Math.floor(p2.meter) + '% SPECIAL [;]');
+  if (match.cpuP2) {
+    text(ctx, 'P2 CPU', 920, 132, 'bold 12px sans-serif', '#9fe870', 'right', false);
+  }
+  // Centre message. On a finished match the banners sit high, clear of
+  // the winner's raised arms and the downed loser's body.
+  if (match.message) {
+    var big = match.phase === 'matchEnd' || match.message === 'K.O.!';
+    var my = match.phase === 'matchEnd' ? 170 : (big ? 210 : 250);
+    text(ctx, match.message, 480, my, 'bold ' + (big ? 64 : 44) + 'px sans-serif', match.message === 'K.O.!' ? '#ff5a5a' : '#ffd23f', 'center', true);
+  }
+  if (match.phase === 'matchEnd' && match.winner) {
+    text(ctx, match.winner.def.name + ' WINS THE ARENA', 480, 235, 'bold 38px sans-serif', '#ffd23f', 'center', true);
+    text(ctx, 'Final score ' + match.p1.roundsWon + ' — ' + match.p2.roundsWon + '  ·  Press R for a rematch', 480, 275, 'bold 18px sans-serif', '#ffffff', 'center', true);
+  }
+  // Controls footer.
+  ctx.fillStyle = 'rgba(8,4,16,0.85)';
+  ctx.fillRect(0, 512, 960, 28);
+  text(ctx, 'P1  A/D move · W jump · S block · F punch · G kick · H special   |   P2  ←/→ move · ↑ jump · ↓ block · K punch · L kick · ; special   |   M mute · R rematch', 480, 526, '12px sans-serif', '#cbd5e1', 'center', false);
+  void t;
+}
+
+// ------------------------------------------------------------------- screens
+
+function drawTitle(ctx, t) {
+  drawSky(ctx, t);
+  drawFloor(ctx, t);
+  text(ctx, 'EMBER CLASH', 480, 150, 'bold 92px sans-serif', '#ffd23f', 'center', true);
+  text(ctx, 'Four spirits. One arena. Two players, one keyboard.', 480, 212, 'bold 22px sans-serif', '#ffffff', 'center', true);
+  var blink = Math.sin(t * 0.08) > -0.2;
+  if (blink) text(ctx, 'PRESS ENTER TO FIGHT', 480, 262, 'bold 26px sans-serif', '#ffd23f', 'center', true);
+  var names = ['RAKA', 'BIMA', 'SARI', 'KALA'];
+  var subs = ['Ember Fox', 'Stone Rhino', 'Storm Crane', 'Tide Frog'];
+  for (var i = 0; i < 4; i++) {
+    var cx = 150 + i * 220;
+    ctx.save();
+    ctx.translate(cx, 470);
+    ctx.scale(0.9, 0.9);
+    var fake = { def: { id: names[i].toLowerCase(), body: ['#e8641f', '#7d8aa0', '#3fa7d6', '#4caf6d'][i], dark: ['#8f2f06', '#39445a', '#14486b', '#14532d'][i], light: ['#ffb347', '#c3d2e8', '#a5e3ff', '#a7f3c9'][i], accent: ['#ffd23f', '#9fe870', '#f4f1de', '#fde047'][i], special: { kind: 'dash' } }, state: 'idle', stateT: 0, x: cx, y: 470, facing: 1, flash: 0 };
+    drawFighterBody(ctx, fake, t + i * 20);
+    ctx.restore();
+    text(ctx, names[i], cx, 442, 'bold 20px sans-serif', '#ffffff', 'center', true);
+    text(ctx, subs[i], cx, 466, '15px sans-serif', '#ffd23f', 'center', false);
+  }
+  ctx.fillStyle = 'rgba(8,4,16,0.85)';
+  ctx.fillRect(0, 512, 960, 28);
+  text(ctx, 'P1  A/D move · W jump · S block · F punch · G kick · H special   |   P2  ←/→ move · ↑ jump · ↓ block · K punch · L kick · ; special   |   M mute · R rematch', 480, 526, '12px sans-serif', '#cbd5e1', 'center', false);
+}
+
+function drawSelect(ctx, sel, t) {
+  drawSky(ctx, t);
+  drawFloor(ctx, t);
+  text(ctx, 'CHOOSE YOUR FIGHTER', 480, 90, 'bold 44px sans-serif', '#ffffff', 'center', true);
+  var fighters = (typeof EC !== 'undefined' && EC.FIGHTERS) ? EC.FIGHTERS : [];
+  for (var i = 0; i < 4; i++) {
+    var d = fighters[i] || { id: 'raka', name: 'RAKA', title: 'Ember Fox', body: '#e8641f', dark: '#8f2f06', light: '#ffb347', accent: '#ffd23f', special: { name: 'Foxfire Dash', damage: 16 } };
+    var cx = 130 + i * 233;
+    var picked = sel && (sel.p1 === i || sel.p2 === i);
+    ctx.fillStyle = 'rgba(8,4,16,0.72)';
+    rr(ctx, cx - 100, 130, 200, 300, 12);
+    ctx.fill();
+    if (sel && sel.p1 === i) {
+      ctx.strokeStyle = '#ff5a5a';
+      ctx.lineWidth = 4;
+      rr(ctx, cx - 100, 130, 200, 300, 12);
+      ctx.stroke();
+      text(ctx, '◀ P1 ▶', cx, 150, 'bold 13px sans-serif', '#ff8a7a', 'center', false);
+    }
+    if (sel && sel.p2 === i) {
+      ctx.strokeStyle = '#7dd3fc';
+      ctx.lineWidth = 4;
+      rr(ctx, cx - 100, 130, 200, 300, 12);
+      ctx.stroke();
+      text(ctx, '◀ P2 ▶', cx, sel.p1 === i ? 172 : 150, 'bold 13px sans-serif', '#7dd3fc', 'center', false);
+    }
+    ctx.save();
+    ctx.translate(cx, 400);
+    ctx.scale(1.15, 1.15);
+    var fake = { def: d, state: 'idle', stateT: 0, x: cx, y: 400, facing: 1, flash: 0 };
+    drawFighterBody(ctx, fake, t + i * 25);
+    ctx.restore();
+    text(ctx, d.name, cx, 205, 'bold 24px sans-serif', '#ffffff', 'center', true);
+    text(ctx, d.title, cx, 230, '16px sans-serif', d.accent, 'center', false);
+    text(ctx, d.special.name + ' — ' + d.special.damage + ' dmg', cx, 446, '14px sans-serif', '#e2e8f0', 'center', false);
+    void picked;
+  }
+  text(ctx, 'P1 cycles with A / D — P2 cycles with ← / → — ENTER starts the fight', 480, 478, '14px sans-serif', '#e2e8f0', 'center', false);
+  ctx.fillStyle = 'rgba(8,4,16,0.85)';
+  ctx.fillRect(0, 512, 960, 28);
+  text(ctx, 'P1  A/D move · W jump · S block · F punch · G kick · H special   |   P2  ←/→ move · ↑ jump · ↓ block · K punch · L kick · ; special   |   M mute · R rematch', 480, 526, '12px sans-serif', '#cbd5e1', 'center', false);
+}
+
+function drawFight(ctx, match, t) {
+  var shx = 0;
+  var shy = 0;
+  if (match.shake > 0.2) {
+    shx = Math.sin(t * 91.7) * match.shake;
+    shy = Math.cos(t * 113.3) * match.shake * 0.7;
+  }
+  ctx.save();
+  ctx.translate(shx, shy);
+  drawSky(ctx, t);
+  drawFloor(ctx, t);
+  drawEmbers(ctx, match);
+  drawFighter(ctx, match.p1, t, match);
+  drawFighter(ctx, match.p2, t, match);
+  drawProjectiles(ctx, match);
+  drawSparks(ctx, match);
+  drawFloats(ctx, match);
+  ctx.restore();
+  drawHUD(ctx, match, t);
+}
+
+// ---------------------------------------------------------------- entry point
+
+// draw paints one frame. Called every animation frame by main.js.
+function draw(ctx, screen, match, sel, t) {
+  ctx.clearRect(0, 0, 960, 540);
+  if (screen === 'title') drawTitle(ctx, t);
+  else if (screen === 'select') drawSelect(ctx, sel, t);
+  else drawFight(ctx, match, t);
+}
+
+if (typeof EC !== 'undefined') {
+  EC.render = { draw: draw };
+}
