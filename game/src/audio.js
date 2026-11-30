@@ -66,6 +66,12 @@ EC.audio = (function () {
     block: function () { tone(320, 0.05, 'square', 0.07, 240); },
     jump: function () { tone(280, 0.12, 'sine', 0.08, 560); },
     special: function () { tone(220, 0.3, 'sawtooth', 0.12, 880); noise(0.25, 0.14, 2400); },
+    // The grab: a low rolling whoosh, then a heavy thud as the foe lands.
+    grab: function () {
+      noise(0.18, 0.16, 500);
+      tone(140, 0.16, 'sawtooth', 0.12, 60);
+      setTimeout(function () { noise(0.2, 0.3, 400); tone(70, 0.22, 'triangle', 0.2, 35); }, 180);
+    },
     ko: function () {
       tone(392, 0.18, 'square', 0.14);
       setTimeout(function () { tone(311, 0.18, 'square', 0.14); }, 160);

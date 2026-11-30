@@ -1,22 +1,38 @@
-// Ember Clash — combat engine (round-2 rewrite).
+// Ember Clash — combat engine (round-3 rewrite).
 //
 // One job: the fight itself. Fighter state machines, attacks, specials,
-// blocking, dashes, counter hits, hitstop, damage numbers, the CPU
-// opponent, round flow and the headless match simulator. Rendering lives
-// in render.js; staging for screenshots lives in shots.js.
+// blocking, dashes, counter hits, hitstop, damage numbers, combos and
+// juggles, the CPU opponent with its difficulty curve, round flow and the
+// headless match simulator. Rendering lives in render.js; staging for
+// screenshots lives in shots.js.
+//
+// Round 3 adds three things on top of round 2: a combo counter that
+// chains hits inside a 50-frame window and shows on screen, juggles —
+// a foe launched by a slam, a leap or a grab stays hittable in the air
+// and pops up again on the next hit — and a fifth fighter, Wira, whose
+// Iron Roll Grab is unblockable up close and throws the foe across the
+// arena. The CPU also gets a difficulty curve: it sharpens every round
+// player one wins.
 //
 // The engine only talks to the outside world through the EC object and a
 // handful of globals main.js assembles: newFighter, newMatch, stepMatch,
 // simulateMatch, moveDef, startAttack, startSpecial, attackFrame,
 // hurtDefender, addSpark, reachCheck, updateFighter, updateProjectiles,
-// updateSparks, endRound, resetRound. Their names and call shapes are the
-// contract — keep them stable.
+// updateSparks, endRound, resetRound. Their names and call shapes are
+// the contract — keep them stable.
 
 // ---------------------------------------------------------------- arena
 
 function arena() {
   if (typeof EC !== 'undefined' && EC.ARENA) return EC.ARENA;
   return { width: 960, height: 540, floor: 470, gravity: 0.9, roundTime: 60, roundsToWin: 2 };
+}
+
+function stageDef(match) {
+  var stages = (typeof EC !== 'undefined' && EC.STAGES) ? EC.STAGES : null;
+  if (!stages || !stages.length) return null;
+  var idx = (match && typeof match.stage === 'number') ? match.stage : 0;
+  return stages[idx % stages.length];
 }
 
 // ------------------------------------------------------- deterministic rng
@@ -72,7 +88,9 @@ function newFighter(def, x, facing) {
   };
 }
 
-function newMatch(defA, defB) {
+// stage is the index into EC.STAGES: 0 moonlit rooftops, 1 bamboo grove.
+// A match without a stage plays on the rooftops, as before.
+function newMatch(defA, defB, stage) {
   var A = arena();
   var match = {
     p1: newFighter(defA, 300, 1),
@@ -94,9 +112,14 @@ function newMatch(defA, defB) {
     frame: 0,
     rng: 1234567,
     cpuP2: false,
+    cpuLevel: 0,
     p2Idle: 0,
     prevInp: null,
     log: [],
+    stage: (typeof stage === 'number') ? stage : 0,
+    // combo: the running chain on one foe. by is 'p1' or 'p2', hits counts
+    // the chain, dmg totals it, t is the frames left to extend it.
+    combo: { by: null, hits: 0, dmg: 0, t: 0 },
   };
   return match;
 }
@@ -138,6 +161,37 @@ function applyHitstop(match, frames) {
   if (frames > match.hitstop) match.hitstop = frames;
 }
 
+// ------------------------------------------------------------------ combos
+
+// noteHit feeds the combo counter. A hit within 50 frames of the last one
+// on the same foe extends the chain; a hit on the other foe, or after the
+// window, starts a fresh one. The renderer shows chains of 2 or more.
+function noteHit(match, att, def, damage) {
+  var side = att === match.p1 ? 'p1' : 'p2';
+  var c = match.combo;
+  if (c.by === side && c.t > 0) {
+    c.hits++;
+    c.dmg += damage;
+  } else {
+    c.by = side;
+    c.hits = 1;
+    c.dmg = damage;
+  }
+  c.t = 50;
+}
+
+function tickCombo(match) {
+  var c = match.combo;
+  if (c.t > 0) {
+    c.t--;
+    if (c.t === 0) {
+      c.by = null;
+      c.hits = 0;
+      c.dmg = 0;
+    }
+  }
+}
+
 // ------------------------------------------------------------------ combat
 
 function startAttack(f, kind) {
@@ -152,7 +206,8 @@ function startAttack(f, kind) {
 // startSpecial spends 50 meter and opens the fighter's signature move.
 // Each kind plays differently: dash drives through guards, slam shakes the
 // whole arena, projectile throws a storm feather, leap arcs overhead and
-// splashes down on the foe.
+// splashes down on the foe, grab catches the foe up close through any
+// guard and hurls them across the arena.
 function startSpecial(f) {
   if (f.meter < 50) return;
   if (f.state === 'hurt' || f.state === 'down' || f.state === 'special') return;
@@ -170,10 +225,14 @@ function startSpecial(f) {
   if (f.def.special.kind === 'dash') {
     f.vx = 13 * f.facing;
   }
+  if (f.def.special.kind === 'grab') {
+    f.vx = 6.5 * f.facing;
+  }
 }
 
 // reachCheck answers the only question an attack asks: is the foe close
-// enough, in front, and on roughly the same height to be hit.
+// enough, in front, and on roughly the same height to be hit. A foe
+// launched in the air counts too, so juggles connect.
 function reachCheck(att, def, move) {
   if (!def || def.state === 'down') return false;
   var dx = (def.x - att.x) * att.facing;
@@ -184,7 +243,9 @@ function reachCheck(att, def, move) {
 
 // hurtDefender applies one landed hit. Blocking still hurts a little
 // (chip), a counter hit during the foe's startup pays half as much again,
-// and a slam or leap launches the foe off the floor.
+// and a slam, a leap or a grab launches the foe off the floor. A foe
+// already airborne pops up again instead of falling, which is what makes
+// juggles possible: the next hit lands while they are still in the air.
 function hurtDefender(att, def, move, opts) {
   opts = opts || {};
   var match = opts.match;
@@ -215,12 +276,23 @@ function hurtDefender(att, def, move, opts) {
     def.vy = -7.5;
     def.onGround = false;
   }
+  if (move.kind === 'grab') {
+    def.vy = -9;
+    def.vx = 10 * att.facing / def.def.weight;
+    def.onGround = false;
+  }
+  if (!def.onGround) {
+    // Juggle pop: an airborne foe rises again on the hit instead of
+    // dropping, so the attacker can keep the chain going in the air.
+    def.vy = Math.min(def.vy, -5.5);
+  }
   def.state = 'hurt';
   def.stateT = 0;
   def.flash = 6;
   att.meter = Math.min(100, att.meter + damage);
   def.meter = Math.min(100, def.meter + Math.round(damage * 0.5));
   if (match) {
+    noteHit(match, att, def, damage);
     var cx = def.x - 24 * att.facing;
     var cy = def.y - 78;
     addSpark(cx, cy, att.def.accent, counter ? 22 : 10 + damage, match);
@@ -256,18 +328,23 @@ function startDash(f, dir) {
 
 // cpuBrain plays player two when nobody is holding its keys. It reads the
 // opponent instead of mashing: walk in when far, strike when in range,
-// block when the foe winds up, jump over feathers, and spend a full meter
-// on a special. Decisions refresh every few frames so it feels human, not
-// frame-perfect.
+// block when the foe winds up, jump over feathers, grab up close when it
+// can, and spend a full meter on a special. Decisions refresh every few
+// frames so it feels human, not frame-perfect.
+//
+// Difficulty curve: match.cpuLevel (0-2) rises by one every round player
+// one wins, so the CPU blocks more, hesitates less and spends meter more
+// eagerly the further the human gets.
 function cpuBrain(match, me, foe) {
   var out = { left: false, right: false, jump: false, block: false, punch: false, kick: false, special: false };
   var dx = foe.x - me.x;
   var dist = Math.abs(dx);
   var dir = dx > 0 ? 1 : -1;
   var r = nextRandom(match);
+  var lvl = match.cpuLevel || 0;
   me.cpu = true;
   var foeAttacking = (foe.state === 'punch' || foe.state === 'kick' || foe.state === 'special') && foe.stateT < 8;
-  if (foeAttacking && dist < 130 && r < 0.55) {
+  if (foeAttacking && dist < 130 && r < 0.55 + 0.1 * lvl) {
     out.block = true;
     return out;
   }
@@ -279,7 +356,7 @@ function cpuBrain(match, me, foe) {
       return out;
     }
   }
-  if (me.meter >= 50 && dist < me.def.special.range && r < 0.5) {
+  if (me.meter >= 50 && dist < me.def.special.range && r < 0.5 + 0.15 * lvl) {
     out.special = true;
     return out;
   }
@@ -292,7 +369,7 @@ function cpuBrain(match, me, foe) {
     if (dir > 0) out.left = true; else out.right = true;
     return out;
   }
-  if (r < 0.45) out.punch = true;
+  if (r < 0.45 + 0.1 * lvl) out.punch = true;
   else if (r < 0.75) out.kick = true;
   else if (r < 0.85) out.block = true;
   return out;
@@ -477,6 +554,25 @@ function updateFighter(f, opp, inp, match) {
           f.vx = 0;
           fireBuffered();
         }
+      } else if (sp.kind === 'grab') {
+        // Iron Roll Grab: Wira curls and rolls into the foe. The catch
+        // frame is stateT 6: if the foe is inside grab range the throw
+        // lands through any guard and hurls them across the arena.
+        if (f.stateT < 6) {
+          addSpark(f.x, f.y - 50, '#ff9d00', 2, match);
+        } else if (f.stateT === 6 && !f.specialDone) {
+          f.specialDone = true;
+          if (reachCheck(f, opp, sp)) {
+            f.attackHasHit = true;
+            match.shake = Math.max(match.shake, 6);
+            hurtDefender(f, opp, { damage: sp.damage, range: sp.range, kind: 'grab' }, { match: match, unblockable: true });
+          }
+        } else if (f.stateT >= 20) {
+          f.state = 'idle';
+          f.stateT = 0;
+          f.vx = 0;
+          fireBuffered();
+        }
       }
       break;
     }
@@ -498,7 +594,7 @@ function updateFighter(f, opp, inp, match) {
   // the fighter to the wall. Airborne fighters keep their velocity, and
   // walkers, dashers and leapers set their own speed every frame.
   if (f.onGround && f.state !== 'walk' && f.state !== 'dash' &&
-      !(f.state === 'special' && (f.def.special.kind === 'dash' || f.def.special.kind === 'leap'))) {
+      !(f.state === 'special' && (f.def.special.kind === 'dash' || f.def.special.kind === 'leap' || f.def.special.kind === 'grab'))) {
     f.vx *= 0.8;
     if (Math.abs(f.vx) < 0.3) f.vx = 0;
   }
@@ -535,6 +631,8 @@ function updateFighter(f, opp, inp, match) {
     }
   }
 }
+
+// ------------------------------------------------------------- fx updates
 
 function updateProjectiles(match) {
   for (var i = match.projectiles.length - 1; i >= 0; i--) {
@@ -573,6 +671,8 @@ function updateFloats(match) {
 }
 
 function updateEmbers(match) {
+  var st = stageDef(match);
+  if (st && !st.ember) return;
   if (match.frame % 4 === 0 && match.embers.length < 60) {
     match.embers.push({
       x: 20 + nextRandom(match) * (arena().width - 40),
@@ -606,7 +706,14 @@ function endRound(match, winner) {
   match.message = 'K.O.!';
   match.messageT = 0;
   match.slowmo = 26;
-  match.log.push('round ' + match.round + ' ended: P1 hp ' + match.p1.hp + ' P2 hp ' + match.p2.hp + ' score ' + match.p1.roundsWon + '-' + match.p2.roundsWon);
+  match.combo.by = null;
+  match.combo.hits = 0;
+  match.combo.dmg = 0;
+  match.combo.t = 0;
+  // Difficulty curve: every round player one takes, the CPU sharpens one
+  // notch (cap 2), so a rematch is never the same fight twice.
+  if (winner === match.p1 && match.cpuLevel < 2) match.cpuLevel++;
+  match.log.push('round ' + match.round + ' ended: P1 hp ' + match.p1.hp + ' P2 hp ' + match.p2.hp + ' score ' + match.p1.roundsWon + '-' + match.p2.roundsWon + ' cpuLevel ' + match.cpuLevel);
   if (winner.roundsWon >= arena().roundsToWin) {
     match.phase = 'matchEnd';
     match.phaseT = 0;
@@ -627,6 +734,10 @@ function resetRound(match) {
   match.sparks.length = 0;
   match.projectiles.length = 0;
   match.floats.length = 0;
+  match.combo.by = null;
+  match.combo.hits = 0;
+  match.combo.dmg = 0;
+  match.combo.t = 0;
   match.hitstop = 0;
   match.slowmo = 0;
   var p1 = match.p1;
@@ -670,6 +781,7 @@ function stepMatch(match, inp) {
     updateSparks(match);
     updateFloats(match);
     updateEmbers(match);
+    tickCombo(match);
     match.prevInp = inp;
     return;
   }
@@ -725,6 +837,7 @@ function stepMatch(match, inp) {
   updateSparks(match);
   updateFloats(match);
   updateEmbers(match);
+  tickCombo(match);
 
   if (match.p1.hp <= 0 || match.p2.hp <= 0) {
     endRound(match, match.p1.hp <= 0 ? match.p2 : match.p1);
@@ -741,8 +854,8 @@ function stepMatch(match, inp) {
 // simulateMatch plays a full CPU-vs-CPU match with no human input, so a
 // balance check or a playtest can run without a browser. Deterministic:
 // the same pair always plays the same match.
-function simulateMatch(defA, defB) {
-  var match = newMatch(defA, defB);
+function simulateMatch(defA, defB, stage) {
+  var match = newMatch(defA, defB, stage);
   var frames = 0;
   var lastRound = 1;
   while (match.phase !== 'matchEnd' && frames < 14400) {

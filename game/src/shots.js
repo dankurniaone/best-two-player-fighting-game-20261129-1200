@@ -1,15 +1,18 @@
-// Ember Clash — screenshot staging (round-2 rewrite).
+// Ember Clash — screenshot staging (round-3 rewrite).
 //
 // One job: turn a ?shot= URL into a frozen, photogenic moment of the game
 // for the judge's contact sheet. main.js calls EC.shots.fromUrl() once at
 // boot and, when it returns a shot, freezes the loop and sets
 // window.__shotReady after the first draw.
 //
-// ?shot=title  — title screen, four fighters under the logo.
-// ?shot=select — character select, P1 on Raka, P2 on Sari.
-// ?shot=fight  — the cover: a special clash mid-hit, sparks flying, both
-//                health bars partly spent, damage numbers in the air.
-// ?shot=ko    — the end of the match: Raka wins the arena, Sari down.
+// ?shot=title  — title screen, five fighters under the logo.
+// ?shot=select — character select, P1 on Wira, P2 on Sari.
+// ?shot=fight  — the cover: Wira mid-Iron-Roll-Grab on the bamboo stage,
+//                Sari launched in the air, a 3-hit combo on screen.
+// ?shot=ko    — the end of the match: Wira wins the arena on the bamboo
+//                stage, Sari down, final score 2–1.
+// ?p1= / ?p2= pick the staged fighters by roster index (0-4).
+// ?stage= picks the arena: 0 moonlit rooftops, 1 bamboo grove.
 // Anything else, or no parameter, returns null and the game runs live.
 
 function _shotParams() {
@@ -65,7 +68,7 @@ function _def(v, d) {
 // scene is frozen — nothing steps — so every value here is exactly what
 // the screenshot shows.
 function _stageFight(defA, defB, opts) {
-  var match = EC.newMatch(defA, defB);
+  var match = EC.newMatch(defA, defB, _def(opts.stage, 0));
   match.phase = opts.phase || 'fight';
   match.phaseT = _def(opts.phaseT, 30);
   match.round = _def(opts.round, 1);
@@ -78,7 +81,7 @@ function _stageFight(defA, defB, opts) {
   var p1 = match.p1;
   var p2 = match.p2;
   p1.x = _def(opts.p1x, 400);
-  p1.y = 470;
+  p1.y = _def(opts.p1y, 470);
   p1.hp = _def(opts.p1hp, 58);
   p1.meter = _def(opts.p1meter, 20);
   p1.state = opts.p1state || 'special';
@@ -87,8 +90,9 @@ function _stageFight(defA, defB, opts) {
   p1.roundsWon = _def(opts.p1won, 0);
   p1.vx = _def(opts.p1vx, 0);
   p1.flash = _def(opts.p1flash, 0);
+  p1.onGround = _def(opts.p1ground, true);
   p2.x = _def(opts.p2x, 560);
-  p2.y = 470;
+  p2.y = _def(opts.p2y, 470);
   p2.hp = _def(opts.p2hp, 47);
   p2.meter = _def(opts.p2meter, 64);
   p2.state = opts.p2state || 'hurt';
@@ -97,7 +101,9 @@ function _stageFight(defA, defB, opts) {
   p2.roundsWon = _def(opts.p2won, 0);
   p2.vx = _def(opts.p2vx, 0);
   p2.flash = _def(opts.p2flash, 3);
+  p2.onGround = _def(opts.p2ground, true);
   match.winner = opts.winner ? (opts.winner === 1 ? p1 : p2) : null;
+  if (opts.combo) match.combo = { by: opts.combo.by === 2 ? 'p2' : 'p1', hits: opts.combo.hits, dmg: opts.combo.dmg, t: 50 };
   if (opts.sparks) _sparks(match, opts.sparks.x, opts.sparks.y, opts.sparks.color, opts.sparks.n);
   if (opts.floats) {
     for (var i = 0; i < opts.floats.length; i++) {
@@ -123,11 +129,14 @@ function fromUrl() {
   var q = _shotParams();
   var shot = q.shot;
   if (!shot) return null;
-  var sel = { p1: 0, p2: 2, t: 0 };
+  var n = EC.FIGHTERS.length;
+  var sel = { p1: 4, p2: 2, t: 0 };
   var idxA = parseInt(q.p1, 10);
   var idxB = parseInt(q.p2, 10);
-  if (isNaN(idxA) || idxA < 0 || idxA > 3) idxA = 0;
-  if (isNaN(idxB) || idxB < 0 || idxB > 3) idxB = 2;
+  if (isNaN(idxA) || idxA < 0 || idxA >= n) idxA = 4;
+  if (isNaN(idxB) || idxB < 0 || idxB >= n) idxB = 2;
+  var stage = parseInt(q.stage, 10);
+  if (isNaN(stage) || stage < 0 || stage >= EC.STAGES.length) stage = 1;
   var defA = EC.FIGHTERS[idxA];
   var defB = EC.FIGHTERS[idxB];
   if (shot === 'title') {
@@ -137,39 +146,44 @@ function fromUrl() {
     return { screen: 'select', match: null, sel: sel };
   }
   if (shot === 'fight') {
-    // The cover: Raka mid-Foxfire-Dash, driving through Sari's guard just
-    // as her Gale Feather leaves her hand. Counter damage numbers, a
-    // spark burst, both bars spent — the fight at its loudest.
+    // The cover: Wira curled into the Iron Roll Grab on the bamboo
+    // stage, Sari launched into the air off the throw, a 3-hit combo
+    // counting on screen, sparks and a 20-damage float in the air.
     var match = _stageFight(defA, defB, {
+      stage: stage,
       phase: 'fight',
       phaseT: 30,
-      round: 1,
-      timer: 41,
+      round: 2,
+      timer: 38,
       message: '',
       p1x: 420,
-      p1hp: 58,
-      p1meter: 20,
+      p1hp: 66,
+      p1meter: 14,
       p1state: 'special',
       p1stateT: 6,
-      p1vx: 13,
-      p2x: 540,
-      p2hp: 47,
+      p1vx: 5,
+      p2x: 545,
+      p2y: 372,
+      p2hp: 41,
       p2meter: 64,
       p2state: 'hurt',
-      p2stateT: 4,
-      p2flash: 3,
-      sparks: { x: 505, y: 392, color: '#ffd23f', n: 22 },
+      p2stateT: 3,
+      p2flash: 4,
+      p2vx: 9,
+      p2ground: false,
+      combo: { by: 1, hits: 3, dmg: 38 },
+      sparks: { x: 500, y: 330, color: '#ff9d00', n: 24 },
       floats: [
-        { x: 560, y: 275, text: 'COUNTER 16', color: '#ffd23f', size: 30 },
+        { x: 545, y: 250, text: '20', color: '#ffffff', size: 26 },
       ],
-      projectile: { x: 490, y: 382, vx: -9, owner: 2, damage: 14 },
     });
     return { screen: 'fight', match: match, sel: sel };
   }
   if (shot === 'ko') {
-    // The end of the match: Raka arms-up in the win pose, Sari down,
-    // final score 2–1, the K.O. banner still on screen.
+    // The end of the match: Wira arms-up in the win pose on the bamboo
+    // stage, Sari down, final score 2–1, the K.O. banner still on screen.
     var ko = _stageFight(defA, defB, {
+      stage: stage,
       phase: 'matchEnd',
       phaseT: 60,
       round: 3,
@@ -190,7 +204,7 @@ function fromUrl() {
       p2won: 1,
       winner: 1,
       sparks: { x: 600, y: 440, color: '#a7f3c9', n: 8 },
-      floats: [{ x: 600, y: 330, text: '18', color: '#ffffff', size: 24 }],
+      floats: [{ x: 600, y: 380, text: '20', color: '#ffffff', size: 24 }],
     });
     return { screen: 'fight', match: ko, sel: sel };
   }

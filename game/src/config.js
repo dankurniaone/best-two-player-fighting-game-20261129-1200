@@ -1,5 +1,9 @@
-// Ember Clash — roster and arena constants.
-// Every fighter is an original character: own name, colours, reach and special move.
+// Ember Clash — roster, stages and arena constants (round-3 rewrite).
+//
+// Five original spirits, two arenas. Every fighter is an original
+// character: own name, colours, reach and signature move. Wira the Iron
+// Pangolin is the round-3 grappler: his Iron Roll Grab is unblockable up
+// close and throws the foe across the arena.
 'use strict';
 
 var EC = window.EC || (window.EC = {});
@@ -12,6 +16,36 @@ EC.ARENA = {
   roundTime: 60,
   roundsToWin: 2,
 };
+
+// Two stages. The moonlit rooftops are the night home of the clash; the
+// bamboo grove is a bright day arena with a different sky, floor and
+// skyline so a rematch never looks like the same screenshot twice.
+EC.STAGES = [
+  {
+    id: 'moon',
+    name: 'Moonlit Rooftops',
+    sky: ['#160a2b', '#3d1445', '#6e2438', '#2a1230'],
+    orb: { kind: 'moon', x: 665, y: 138, r: 66 },
+    skyline: ['#2c1746', '#1d0f31'],
+    lanterns: true,
+    floor: '#241a33',
+    floorTop: '#3a2b52',
+    rail: '#4a3560',
+    ember: true,
+  },
+  {
+    id: 'bamboo',
+    name: 'Bamboo Grove',
+    sky: ['#0d3b2e', '#1c6b4a', '#69a854', '#123526'],
+    orb: { kind: 'sun', x: 118, y: 108, r: 54 },
+    skyline: ['#14532d', '#0b3d20'],
+    lanterns: false,
+    floor: '#2e2a1c',
+    floorTop: '#6b5d3f',
+    rail: '#556b2f',
+    ember: false,
+  },
+];
 
 EC.FIGHTERS = [
   {
@@ -57,6 +91,17 @@ EC.FIGHTERS = [
     kick:  { damage: 11, range: 80, reach: 56, startup: 8, active: 5, recover: 13 },
     special: { name: 'Bubble Burst', kind: 'leap', cost: 50, damage: 17, range: 110 },
     blurb: 'Leaps over everything, lands on everyone.',
+  },
+  {
+    id: 'wira',
+    name: 'WIRA',
+    title: 'Iron Pangolin',
+    body: '#c98a2e', dark: '#5c3a0e', light: '#f2c879', accent: '#ff9d00',
+    speed: 3.4, jump: -15.0, weight: 1.4,
+    punch: { damage: 8, range: 60, reach: 44, startup: 5, active: 4, recover: 10 },
+    kick:  { damage: 12, range: 80, reach: 56, startup: 10, active: 5, recover: 15 },
+    special: { name: 'Iron Roll Grab', kind: 'grab', cost: 50, damage: 20, range: 84 },
+    blurb: 'Armoured, patient, close. Grabs through any guard.',
   },
 ];
 

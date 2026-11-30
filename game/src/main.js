@@ -1,5 +1,9 @@
 // Ember Clash — game loop and screens: title, character select, fight, rematch.
 // Wires input, engine and renderer together and drives the 60fps loop.
+//
+// Round 3: matches alternate arenas. A fresh match plays on the stage
+// after the last one (rooftops, then bamboo grove, then rooftops), so a
+// rematch never looks like the same screenshot twice.
 'use strict';
 
 (function () {
@@ -25,18 +29,20 @@
   var sel = shot ? shot.sel : { p1: 0, p2: 2, t: 0 };
   var t = shot ? 120 : 0;
   var shotReady = false;
+  var stagePick = 0;
 
   function announce(text) {
     if (statusEl) statusEl.textContent = text;
   }
 
   function startMatch() {
-    match = EC.newMatch(EC.FIGHTERS[sel.p1], EC.FIGHTERS[sel.p2]);
+    match = EC.newMatch(EC.FIGHTERS[sel.p1], EC.FIGHTERS[sel.p2], stagePick);
+    stagePick = (stagePick + 1) % EC.STAGES.length;
     match.message = 'ROUND 1';
     screen = 'fight';
     EC.audio.unlock();
     EC.audio.round();
-    announce(match.p1.def.name + ' versus ' + match.p2.def.name + '. Round 1. Fight!');
+    announce(match.p1.def.name + ' versus ' + match.p2.def.name + ' on ' + EC.STAGES[match.stage].name + '. Round 1. Fight!');
   }
 
   function stepTitle(input) {

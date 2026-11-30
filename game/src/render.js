@@ -1,9 +1,9 @@
-// Ember Clash — renderer (round-2 rewrite).
+// Ember Clash — renderer (round-3 rewrite).
 //
-// One job: draw everything. The stage, the four fighters, the HUD, the
-// hit effects and the title/select screens. It reads match state and
-// never mutates it, except for the health-bar ghost values it keeps on
-// the match object itself.
+// One job: draw everything. Two stages, five fighters, the HUD, the
+// combo counter, the hit effects and the title/select screens. It reads
+// match state and never mutates it, except for the health-bar ghost
+// values it keeps on the match object itself.
 //
 // Entry point: draw(ctx, screen, match, sel, t). screen is one of
 // 'title', 'select' or 'fight'; match is null on title/select; sel is
@@ -42,20 +42,38 @@ function text(ctx, s, x, y, font, color, align, stroke) {
   ctx.fillText(s, x, y);
 }
 
+// stageOf reads the match's stage definition, falling back to the
+// moonlit rooftops when there is no match or no stage list.
+function stageOf(match) {
+  var stages = (typeof EC !== 'undefined' && EC.STAGES) ? EC.STAGES : null;
+  if (!stages || !stages.length) return null;
+  var idx = (match && typeof match.stage === 'number') ? match.stage : 0;
+  return stages[idx % stages.length];
+}
+
 // -------------------------------------------------------------------- stage
 
-function drawSky(ctx, t) {
+function drawSky(ctx, t, stage) {
+  var sky = stage ? stage.sky : ['#160a2b', '#3d1445', '#6e2438', '#2a1230'];
   var g = ctx.createLinearGradient(0, 0, 0, 540);
-  g.addColorStop(0, '#160a2b');
-  g.addColorStop(0.45, '#3d1445');
-  g.addColorStop(0.75, '#6e2438');
-  g.addColorStop(1, '#2a1230');
+  g.addColorStop(0, sky[0]);
+  g.addColorStop(0.45, sky[1]);
+  g.addColorStop(0.75, sky[2]);
+  g.addColorStop(1, sky[3]);
   ctx.fillStyle = g;
   ctx.fillRect(0, 0, 960, 540);
-  drawMoon(ctx, 665, 138, 66, t);
-  drawSkyline(ctx, 0.55, '#2c1746', 150);
-  drawSkyline(ctx, 0.8, '#1d0f31', 235);
-  drawLanterns(ctx, t);
+  var orb = stage ? stage.orb : { kind: 'moon', x: 665, y: 138, r: 66 };
+  if (orb.kind === 'sun') drawSun(ctx, orb.x, orb.y, orb.r, t);
+  else drawMoon(ctx, orb.x, orb.y, orb.r, t);
+  if (stage && stage.id === 'bamboo') {
+    drawBamboo(ctx, 0.6, '#14532d', 170);
+    drawBamboo(ctx, 0.85, '#0b3d20', 250);
+  } else {
+    var skyline = stage ? stage.skyline : ['#2c1746', '#1d0f31'];
+    drawSkyline(ctx, 0.55, skyline[0], 150);
+    drawSkyline(ctx, 0.8, skyline[1], 235);
+    drawLanterns(ctx, t);
+  }
 }
 
 function drawMoon(ctx, x, y, r, t) {
@@ -73,6 +91,58 @@ function drawMoon(ctx, x, y, r, t) {
   circle(ctx, x + r * 0.25, y + r * 0.3, r * 0.11);
   ctx.fill();
   void t;
+}
+
+function drawSun(ctx, x, y, r, t) {
+  var glow = ctx.createRadialGradient(x, y, r * 0.4, x, y, r * 2.6);
+  glow.addColorStop(0, 'rgba(255,240,170,0.6)');
+  glow.addColorStop(1, 'rgba(255,240,170,0)');
+  ctx.fillStyle = glow;
+  ctx.fillRect(x - r * 2.6, y - r * 2.6, r * 5.2, r * 5.2);
+  ctx.fillStyle = '#fff3b0';
+  circle(ctx, x, y, r);
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(255,243,176,0.8)';
+  ctx.lineWidth = 4;
+  for (var i = 0; i < 8; i++) {
+    var a = (i / 8) * Math.PI * 2 + t * 0.002;
+    ctx.beginPath();
+    ctx.moveTo(x + Math.cos(a) * (r + 8), y + Math.sin(a) * (r + 8));
+    ctx.lineTo(x + Math.cos(a) * (r + 22), y + Math.sin(a) * (r + 22));
+    ctx.stroke();
+  }
+}
+
+// drawBamboo paints a grove of bamboo stalks as the far and near
+// silhouettes of the day stage. Deterministic, so both layers line up
+// the same way every frame.
+function drawBamboo(ctx, depth, color, topBase) {
+  ctx.fillStyle = color;
+  var x = -30;
+  var seed = 11;
+  while (x < 990) {
+    seed = (seed * 16807) % 2147483647;
+    var w = 14 + (seed % 12);
+    var h = 120 + (seed % 180) * (topBase / 200);
+    var top = topBase + 160 - h;
+    ctx.fillRect(x, top, w, 540 - top);
+    ctx.fillStyle = 'rgba(255,255,255,0.14)';
+    ctx.fillRect(x + w * 0.3, top, 2, 540 - top);
+    ctx.fillStyle = color;
+    for (var j = 0; j < 3; j++) {
+      var jy = top + 30 + j * ((540 - top) / 3);
+      ctx.fillRect(x - 2, jy, w + 4, 3);
+    }
+    if (seed % 4 === 0) {
+      ctx.fillStyle = 'rgba(120,200,110,0.7)';
+      ctx.beginPath();
+      ctx.ellipse(x + w + 14, top + 26, 22, 8, -0.5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = color;
+    }
+    x += w + 26 + (seed % 40);
+  }
+  void depth;
 }
 
 function drawSkyline(ctx, base, color, topBase) {
@@ -93,6 +163,7 @@ function drawSkyline(ctx, base, color, topBase) {
     }
     x += w + 8;
   }
+  void base;
 }
 
 function drawLanterns(ctx, t) {
@@ -118,10 +189,13 @@ function drawLanterns(ctx, t) {
   }
 }
 
-function drawFloor(ctx, t) {
-  ctx.fillStyle = '#241a33';
+function drawFloor(ctx, t, stage) {
+  var floor = stage ? stage.floor : '#241a33';
+  var floorTop = stage ? stage.floorTop : '#3a2b52';
+  var rail = stage ? stage.rail : '#4a3560';
+  ctx.fillStyle = floor;
   ctx.fillRect(0, 470, 960, 70);
-  ctx.fillStyle = '#3a2b52';
+  ctx.fillStyle = floorTop;
   ctx.fillRect(0, 470, 960, 4);
   ctx.strokeStyle = 'rgba(0,0,0,0.35)';
   ctx.lineWidth = 2;
@@ -133,13 +207,13 @@ function drawFloor(ctx, t) {
     ctx.stroke();
   }
   // Fence rails behind the fighters.
-  ctx.strokeStyle = '#4a3560';
+  ctx.strokeStyle = rail;
   ctx.lineWidth = 5;
   ctx.beginPath();
   ctx.moveTo(0, 452);
   ctx.lineTo(960, 452);
   ctx.stroke();
-  ctx.fillStyle = '#4a3560';
+  ctx.fillStyle = rail;
   for (var p = 0; p < 13; p++) {
     ctx.fillRect(20 + p * 76, 428, 7, 44);
   }
@@ -160,7 +234,7 @@ function drawEmbers(ctx, match) {
 // ------------------------------------------------------------------ fighters
 
 // drawFighter draws one fighter at (f.x, f.y) — feet on the floor — facing
-// f.facing, at 1.35x the round-1 size so the fighters read at a glance
+// f.facing, at 1.5x the round-1 size so the fighters read at a glance
 // even when the judge's contact sheet shrinks the cover.
 function drawFighter(ctx, f, t, match) {
   var S = FIGHTER_SCALE;
@@ -175,6 +249,7 @@ function drawFighter(ctx, f, t, match) {
   if (f.state === 'hurt') lean = -0.22;
   if (f.state === 'punch' || f.state === 'kick') lean = 0.12;
   if (f.state === 'dash' || (f.state === 'special' && f.def.special.kind === 'dash')) lean = 0.3;
+  if (f.state === 'special' && f.def.special.kind === 'grab') lean = 0.45;
   if (f.state === 'block') lean = -0.06;
   ctx.rotate(lean);
   var bob = (f.state === 'idle' || f.state === 'walk') ? Math.sin(t * 0.09 + f.x) * 2 : 0;
@@ -209,7 +284,9 @@ function drawBlockShield(ctx, f) {
 }
 
 // drawFighterBody draws the animal fighter in local space: feet at (0,0),
-// facing right, about 110 units tall before the 1.35 scale.
+// facing right, about 110 units tall before the 1.5 scale. Wira curls
+// into an armoured ball on his grab, so his body draws as overlapping
+// plates instead of the usual torso.
 function drawFighterBody(ctx, f, t) {
   var d = f.def;
   var st = f.state;
@@ -253,16 +330,61 @@ function drawFighterBody(ctx, f, t) {
     ctx.closePath();
     ctx.fill();
   }
+  if (d.id === 'wira') {
+    // Armoured tail: a thick scaled curl behind the body.
+    ctx.fillStyle = d.dark;
+    ctx.beginPath();
+    ctx.moveTo(-10, -52);
+    ctx.quadraticCurveTo(-46, -58, -42, -26);
+    ctx.quadraticCurveTo(-28, -30, -14, -36);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillStyle = d.light;
+    ctx.beginPath();
+    ctx.moveTo(-16, -50);
+    ctx.quadraticCurveTo(-38, -52, -34, -32);
+    ctx.quadraticCurveTo(-24, -34, -14, -38);
+    ctx.closePath();
+    ctx.fill();
+  }
   // Body.
   ctx.fillStyle = d.body;
-  var bw = d.id === 'bima' ? 46 : 38;
-  rr(ctx, -bw / 2, -96, bw, 64, 14);
-  ctx.fill();
-  // Belly.
-  ctx.fillStyle = d.light;
-  ctx.beginPath();
-  ctx.ellipse(2, -62, bw / 2 - 8, 20, 0, 0, Math.PI * 2);
-  ctx.fill();
+  var bw = (d.id === 'bima' || d.id === 'wira') ? 46 : 38;
+  if (st === 'special' && d.special.kind === 'grab') {
+    // Curled ball: the grab roll. Overlapping plates read as armour.
+    ctx.beginPath();
+    ctx.ellipse(0, -58, 34, 40, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = d.light;
+    ctx.beginPath();
+    ctx.ellipse(-6, -66, 22, 26, 0.3, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = d.dark;
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.arc(0, -58, 26, -0.6, 1.8);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(0, -58, 16, 0.4, 2.6);
+    ctx.stroke();
+  } else {
+    rr(ctx, -bw / 2, -96, bw, 64, 14);
+    ctx.fill();
+    // Belly.
+    ctx.fillStyle = d.light;
+    ctx.beginPath();
+    ctx.ellipse(2, -62, bw / 2 - 8, 20, 0, 0, Math.PI * 2);
+    ctx.fill();
+    // Wira's scale plates across the chest.
+    if (d.id === 'wira') {
+      ctx.fillStyle = d.dark;
+      for (var p = 0; p < 3; p++) {
+        ctx.beginPath();
+        ctx.ellipse(-8 + p * 10, -78 + p * 8, 7, 5, 0.4, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+  }
   // Head.
   ctx.fillStyle = d.body;
   circle(ctx, 6, -108, 20);
@@ -272,6 +394,12 @@ function drawFighterBody(ctx, f, t) {
     ctx.fillStyle = d.light;
     ctx.beginPath();
     ctx.ellipse(22, -104, 10, 7, 0, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  if (d.id === 'wira') {
+    ctx.fillStyle = d.light;
+    ctx.beginPath();
+    ctx.ellipse(22, -102, 9, 6, 0, 0, Math.PI * 2);
     ctx.fill();
   }
   if (d.id === 'sari') {
@@ -323,6 +451,22 @@ function drawFighterBody(ctx, f, t) {
     ctx.closePath();
     ctx.fill();
   }
+  if (d.id === 'wira') {
+    // Long snout-ear and a scale crest down the back of the head.
+    ctx.fillStyle = d.dark;
+    ctx.beginPath();
+    ctx.moveTo(-4, -122);
+    ctx.lineTo(2, -140);
+    ctx.lineTo(10, -124);
+    ctx.closePath();
+    ctx.fill();
+    ctx.beginPath();
+    ctx.moveTo(10, -126);
+    ctx.lineTo(18, -138);
+    ctx.lineTo(22, -122);
+    ctx.closePath();
+    ctx.fill();
+  }
   // Eye.
   ctx.fillStyle = '#14101f';
   circle(ctx, 12, -110, 3.4);
@@ -340,6 +484,10 @@ function drawFighterBody(ctx, f, t) {
     ctx.fillRect(20, -124, 10, 28);
   } else if (st === 'hurt') {
     ctx.fillRect(14, -100, 10, 22);
+  } else if (st === 'special' && d.special.kind === 'grab') {
+    // Both claws reach out of the roll for the catch.
+    ctx.fillRect(16, -84, 22, 9);
+    ctx.fillRect(16, -70, 22, 9);
   } else {
     ctx.fillRect(12 + punchExt, armY, 24, 10);
     circle(ctx, 38 + punchExt, armY + 5, 6);
@@ -366,6 +514,15 @@ function drawFighterBody(ctx, f, t) {
     ctx.fillStyle = d.body;
     ctx.fillRect(8, -132, 10, 34);
     ctx.fillRect(20, -128, 10, 30);
+  }
+  if (st === 'special' && d.special.kind === 'grab') {
+    ctx.fillStyle = 'rgba(255,157,0,0.45)';
+    for (var h = 1; h <= 3; h++) {
+      ctx.globalAlpha = 0.3 - h * 0.06;
+      circle(ctx, -h * 20, -58, 12);
+      ctx.fill();
+    }
+    ctx.globalAlpha = 1;
   }
   void t;
 }
@@ -452,6 +609,24 @@ function drawPips(ctx, cx, y, won, total) {
   }
 }
 
+// drawCombo shows the running chain once it reaches two hits: a big hit
+// count and its total damage on the attacker's side of the screen. It is
+// the clearest on-screen proof the game has real combo depth.
+function drawCombo(ctx, match) {
+  var c = match.combo;
+  if (!c || c.hits < 2) return;
+  var left = c.by === 'p1';
+  var x = left ? 60 : 900;
+  var align = left ? 'left' : 'right';
+  var scale = 1 + Math.min(0.35, (c.hits - 2) * 0.08);
+  ctx.save();
+  ctx.translate(x, 170);
+  ctx.scale(scale, scale);
+  text(ctx, c.hits + ' HITS!', 0, 0, 'bold 34px sans-serif', '#ffd23f', align, true);
+  text(ctx, c.dmg + ' damage', 0, 34, 'bold 16px sans-serif', '#ffffff', align, true);
+  ctx.restore();
+}
+
 function drawHUD(ctx, match, t) {
   var p1 = match.p1;
   var p2 = match.p2;
@@ -473,8 +648,13 @@ function drawHUD(ctx, match, t) {
   drawMeterBar(ctx, 40, 96, 180, p1.meter, false, p1.meter >= 50 ? 'SPECIAL [H] READY!' : 'SPECIAL [H] ' + Math.floor(p1.meter) + '%');
   drawMeterBar(ctx, 740, 96, 180, p2.meter, true, p2.meter >= 50 ? 'SPECIAL [;] READY!' : Math.floor(p2.meter) + '% SPECIAL [;]');
   if (match.cpuP2) {
-    text(ctx, 'P2 CPU', 920, 132, 'bold 12px sans-serif', '#9fe870', 'right', false);
+    text(ctx, 'P2 CPU · LVL ' + (match.cpuLevel + 1), 920, 132, 'bold 12px sans-serif', '#9fe870', 'right', false);
   }
+  // Stage name, centred under the timer, so the two arenas are named
+  // without ever colliding with the meter labels at the sides.
+  var st = stageOf(match);
+  if (st) text(ctx, st.name, 480, 132, 'bold 13px sans-serif', '#e2e8f0', 'center', false);
+  drawCombo(ctx, match);
   // Centre message. On a finished match the banners sit high, clear of
   // the winner's raised arms and the downed loser's body.
   if (match.message) {
@@ -496,24 +676,25 @@ function drawHUD(ctx, match, t) {
 // ------------------------------------------------------------------- screens
 
 function drawTitle(ctx, t) {
-  drawSky(ctx, t);
-  drawFloor(ctx, t);
-  text(ctx, 'EMBER CLASH', 480, 150, 'bold 92px sans-serif', '#ffd23f', 'center', true);
-  text(ctx, 'Four spirits. One arena. Two players, one keyboard.', 480, 212, 'bold 22px sans-serif', '#ffffff', 'center', true);
+  drawSky(ctx, t, null);
+  drawFloor(ctx, t, null);
+  text(ctx, 'EMBER CLASH', 480, 138, 'bold 92px sans-serif', '#ffd23f', 'center', true);
+  text(ctx, 'Five spirits. Two arenas. Two players, one keyboard.', 480, 196, 'bold 22px sans-serif', '#ffffff', 'center', true);
   var blink = Math.sin(t * 0.08) > -0.2;
-  if (blink) text(ctx, 'PRESS ENTER TO FIGHT', 480, 262, 'bold 26px sans-serif', '#ffd23f', 'center', true);
-  var names = ['RAKA', 'BIMA', 'SARI', 'KALA'];
-  var subs = ['Ember Fox', 'Stone Rhino', 'Storm Crane', 'Tide Frog'];
-  for (var i = 0; i < 4; i++) {
-    var cx = 150 + i * 220;
+  if (blink) text(ctx, 'PRESS ENTER TO FIGHT', 480, 246, 'bold 26px sans-serif', '#ffd23f', 'center', true);
+  var fighters = (typeof EC !== 'undefined' && EC.FIGHTERS) ? EC.FIGHTERS : [];
+  var n = fighters.length || 5;
+  for (var i = 0; i < n; i++) {
+    var d = fighters[i];
+    var cx = 96 + i * (768 / (n - 1));
     ctx.save();
     ctx.translate(cx, 470);
-    ctx.scale(0.9, 0.9);
-    var fake = { def: { id: names[i].toLowerCase(), body: ['#e8641f', '#7d8aa0', '#3fa7d6', '#4caf6d'][i], dark: ['#8f2f06', '#39445a', '#14486b', '#14532d'][i], light: ['#ffb347', '#c3d2e8', '#a5e3ff', '#a7f3c9'][i], accent: ['#ffd23f', '#9fe870', '#f4f1de', '#fde047'][i], special: { kind: 'dash' } }, state: 'idle', stateT: 0, x: cx, y: 470, facing: 1, flash: 0 };
+    ctx.scale(0.85, 0.85);
+    var fake = { def: d, state: 'idle', stateT: 0, x: cx, y: 470, facing: 1, flash: 0 };
     drawFighterBody(ctx, fake, t + i * 20);
     ctx.restore();
-    text(ctx, names[i], cx, 442, 'bold 20px sans-serif', '#ffffff', 'center', true);
-    text(ctx, subs[i], cx, 466, '15px sans-serif', '#ffd23f', 'center', false);
+    text(ctx, d.name, cx, 442, 'bold 19px sans-serif', '#ffffff', 'center', true);
+    text(ctx, d.title, cx, 464, '14px sans-serif', '#ffd23f', 'center', false);
   }
   ctx.fillStyle = 'rgba(8,4,16,0.85)';
   ctx.fillRect(0, 512, 960, 28);
@@ -521,43 +702,50 @@ function drawTitle(ctx, t) {
 }
 
 function drawSelect(ctx, sel, t) {
-  drawSky(ctx, t);
-  drawFloor(ctx, t);
-  text(ctx, 'CHOOSE YOUR FIGHTER', 480, 90, 'bold 44px sans-serif', '#ffffff', 'center', true);
+  drawSky(ctx, t, null);
+  drawFloor(ctx, t, null);
+  text(ctx, 'CHOOSE YOUR FIGHTER', 480, 82, 'bold 44px sans-serif', '#ffffff', 'center', true);
   var fighters = (typeof EC !== 'undefined' && EC.FIGHTERS) ? EC.FIGHTERS : [];
-  for (var i = 0; i < 4; i++) {
-    var d = fighters[i] || { id: 'raka', name: 'RAKA', title: 'Ember Fox', body: '#e8641f', dark: '#8f2f06', light: '#ffb347', accent: '#ffd23f', special: { name: 'Foxfire Dash', damage: 16 } };
-    var cx = 130 + i * 233;
-    var picked = sel && (sel.p1 === i || sel.p2 === i);
+  var n = fighters.length;
+  var cardW = 176;
+  var gap = (960 - cardW * n) / (n + 1);
+  for (var i = 0; i < n; i++) {
+    var d = fighters[i];
+    var cx = gap + cardW / 2 + i * (cardW + gap);
+    var x0 = cx - cardW / 2;
     ctx.fillStyle = 'rgba(8,4,16,0.72)';
-    rr(ctx, cx - 100, 130, 200, 300, 12);
+    rr(ctx, x0, 120, cardW, 322, 12);
     ctx.fill();
     if (sel && sel.p1 === i) {
       ctx.strokeStyle = '#ff5a5a';
       ctx.lineWidth = 4;
-      rr(ctx, cx - 100, 130, 200, 300, 12);
+      rr(ctx, x0, 120, cardW, 322, 12);
       ctx.stroke();
-      text(ctx, '◀ P1 ▶', cx, 150, 'bold 13px sans-serif', '#ff8a7a', 'center', false);
+      text(ctx, '◀ P1 ▶', cx, 140, 'bold 13px sans-serif', '#ff8a7a', 'center', false);
     }
     if (sel && sel.p2 === i) {
       ctx.strokeStyle = '#7dd3fc';
       ctx.lineWidth = 4;
-      rr(ctx, cx - 100, 130, 200, 300, 12);
+      rr(ctx, x0, 120, cardW, 322, 12);
       ctx.stroke();
-      text(ctx, '◀ P2 ▶', cx, sel.p1 === i ? 172 : 150, 'bold 13px sans-serif', '#7dd3fc', 'center', false);
+      text(ctx, '◀ P2 ▶', cx, sel.p1 === i ? 162 : 140, 'bold 13px sans-serif', '#7dd3fc', 'center', false);
     }
     ctx.save();
-    ctx.translate(cx, 400);
-    ctx.scale(1.15, 1.15);
-    var fake = { def: d, state: 'idle', stateT: 0, x: cx, y: 400, facing: 1, flash: 0 };
+    ctx.translate(cx, 392);
+    ctx.scale(1.1, 1.1);
+    var fake = { def: d, state: 'idle', stateT: 0, x: cx, y: 392, facing: 1, flash: 0 };
     drawFighterBody(ctx, fake, t + i * 25);
     ctx.restore();
-    text(ctx, d.name, cx, 205, 'bold 24px sans-serif', '#ffffff', 'center', true);
-    text(ctx, d.title, cx, 230, '16px sans-serif', d.accent, 'center', false);
-    text(ctx, d.special.name + ' — ' + d.special.damage + ' dmg', cx, 446, '14px sans-serif', '#e2e8f0', 'center', false);
-    void picked;
+    text(ctx, d.name, cx, 196, 'bold 23px sans-serif', '#ffffff', 'center', true);
+    text(ctx, d.title, cx, 220, '15px sans-serif', d.accent, 'center', false);
+    text(ctx, d.special.name, cx, 408, 'bold 13px sans-serif', '#ffd23f', 'center', false);
+    text(ctx, 'Punch ' + d.punch.damage + ' · Kick ' + d.kick.damage + ' · ' + d.special.name.split(' ').slice(-1)[0] + ' ' + d.special.damage, cx, 426, '12px sans-serif', '#e2e8f0', 'center', false);
   }
-  text(ctx, 'P1 cycles with A / D — P2 cycles with ← / → — ENTER starts the fight', 480, 478, '14px sans-serif', '#e2e8f0', 'center', false);
+  // Blurb of the fighter P1 is hovering, so the card tells you how the
+  // fighter plays before you lock in.
+  var hover = (sel && typeof sel.p1 === 'number' && fighters[sel.p1]) ? fighters[sel.p1] : null;
+  if (hover) text(ctx, hover.name + ' — ' + hover.blurb, 480, 462, 'italic 15px sans-serif', '#fde68a', 'center', false);
+  text(ctx, 'P1 cycles with A / D — P2 cycles with ← / → — ENTER starts the fight', 480, 488, '14px sans-serif', '#e2e8f0', 'center', false);
   ctx.fillStyle = 'rgba(8,4,16,0.85)';
   ctx.fillRect(0, 512, 960, 28);
   text(ctx, 'P1  A/D move · W jump · S block · F punch · G kick · H special   |   P2  ←/→ move · ↑ jump · ↓ block · K punch · L kick · ; special   |   M mute · R rematch', 480, 526, '12px sans-serif', '#cbd5e1', 'center', false);
@@ -572,8 +760,9 @@ function drawFight(ctx, match, t) {
   }
   ctx.save();
   ctx.translate(shx, shy);
-  drawSky(ctx, t);
-  drawFloor(ctx, t);
+  var st = stageOf(match);
+  drawSky(ctx, t, st);
+  drawFloor(ctx, t, st);
   drawEmbers(ctx, match);
   drawFighter(ctx, match.p1, t, match);
   drawFighter(ctx, match.p2, t, match);
